@@ -69,7 +69,7 @@ A configuration is a JSON document (`parse_config`, `load_config`) or a `BusConf
 ```json
 {
   "bus": "modbus_rtu",
-  "ports": [{ "name": "line-a", "device": "/dev/ttyUSB0", "baud": 9600, "parity": "none" }],
+  "ports": [{ "name": "line-a", "device": "/dev/serial/by-path/platform-example-usb-0:1.1:1.0-port0", "baud": 9600, "parity": "none" }],
   "points": [{
     "name": "point-1", "port": "line-a", "slave_address": 10, "function": "read_input_registers",
     "values": [
@@ -85,7 +85,7 @@ A configuration is a JSON document (`parse_config`, `load_config`) or a `BusConf
 | `bus` | string | required | `"modbus_rtu"` only |
 | `ports`, `points` | array | required | at least 1 each |
 | port `name` | string | required | `^[A-Za-z0-9_.-]{1,32}$`, unique among ports |
-| port `device` | string | required | absolute path of the serial device, opened as given |
+| port `device` | string | required | absolute path of a [stable link or fixed device node](#stable-port-names), unique as written |
 | port `baud` | integer | `19200` | 1200, 2400, 4800, 9600, 19200, 38400, 57600 or 115200 |
 | port `parity` | string | `"even"` | `"none"`, `"even"` or `"odd"`; data bits are always 8 |
 | port `stop_bits` | integer | `1` | `1` or `2` |
@@ -105,6 +105,29 @@ A configuration is a JSON document (`parse_config`, `load_config`) or a `BusConf
 | value `min`, `max` | number or null | `null` | inclusive bounds on the scaled value; `min <= max` |
 
 A configuration error is the first error found, as `ConfigError{pointer, message}`: `pointer` is an RFC 6901 JSON Pointer to the offending element (for example `/ports/0/speed` for an unknown key), the same for a document and for the equivalent `BusConfig`, and `""` for an unreadable file or invalid JSON.
+
+### Stable port names
+
+Set `device` to a stable path for each logical port name. The library follows
+filesystem links to the canonical node using the links the system maintains.
+
+- Use `/dev/serial/by-path/` when cabling to USB ports or hub positions is fixed
+  and adapters may be replaced.
+- Use `/dev/serial/by-id/` when adapters have distinct serial numbers and may
+  move between USB ports.
+- Use a deployment-defined symlink when neither grouping fits and a local udev
+  rule can identify the intended connector by another stable attribute. A fixed
+  node such as `/dev/ttyS1` also works for an on-board UART.
+
+Configuration validation rejects `/dev/ttyUSB<n>` and `/dev/ttyACM<n>` after
+lexical normalization because these numbers depend on enumeration order. It
+also rejects duplicate `device` text. Both errors point to the offending
+`/ports/<i>/device` entry. `SensorBus::create` resolves each path without opening
+it and rejects canonical duplicates at the later port's `device` entry.
+
+`resolve_ports(config)` reports the logical name, configured path and optional
+canonical node for every port in configuration order without opening devices.
+An unresolved path affects only that port.
 
 ### Readings and quality
 
@@ -127,7 +150,7 @@ A configuration error is the first error found, as `ConfigError{pointer, message
 - **Errors.** Bus failures are only `quality` and `fault` in the `PointReading`. A point name that is not configured is `ReadError::unknown_point` and sends nothing. Configuration errors are `ConfigError`. The library throws nothing but `std::bad_alloc`.
 - **Line state.** Before every request frame, the first attempt of a `read()` as well as each retry, the line must have been silent for the RTU inter-frame silence since the last frame sent or received on the port (3.5 characters of 11 bits at the port's baud rate, about 4.0 ms at 9600 baud and 2.0 ms at 19200, or 1.75 ms above 19200 baud), and the port's receive buffer is discarded. Bytes that keep arriving are discarded until the line is quiet, for at most the response timeout. A reply that arrives before the next request is never taken as that request's reply; one that arrives after it cannot be told apart from that request's own reply. Discarded bytes are not reported and do not count as attempts.
 - **Retries.** `no_reply`, `crc_mismatch` and `malformed_reply` are retried; `exception_response` and `io_error` are not. One `read()` sends at most `1 + retries` request frames and reports the last attempt, so it takes at most about `(1 + retries) × response_timeout` plus the frame times and silences. libmodbus's own error recovery is off.
-- **Ports.** A port is opened on the first `read()` of one of its points and stays open. After `io_error` it is closed and opened again on its next `read()`; other ports are unaffected.
+- **Ports.** A port resolves its link at each open, beginning with its first `read()`. It keeps that node until an `io_error` closes the port. Each later read resolves again until it can reopen. While the link is unresolved or its node is already open under another port of the same bus, the read reports `timeout` with `io_error` and zero attempts.
 - **Threads.** `read()` may be called from several threads at once. The library holds one lock per port, so reads on one port run one after another and a serial line never has more than one request outstanding; reads on different ports run in parallel. `create`, move and destruction must not overlap with other calls on the same object.
 
 ## Getting started

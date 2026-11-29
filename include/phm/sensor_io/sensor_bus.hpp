@@ -34,8 +34,10 @@ enum class ReadError : std::uint8_t { unknown_point };
 // SensorBus is undefined behaviour.
 class SensorBus {
  public:
-  // Validates `config` (validate()) and takes ownership of it. Opens no device:
-  // a port is opened on the first read() of one of its points and stays open.
+  // Validates and takes ownership of `config`. Resolves each port's device
+  // path without opening it. Two paths resolving to the same canonical node
+  // are a ConfigError on the later port's device. Unresolved paths are allowed.
+  // Each port opens on the first read() of one of its points.
   [[nodiscard]] static Result<SensorBus, ConfigError> create(BusConfig config);
 
   SensorBus(SensorBus&& other) noexcept;
@@ -53,8 +55,10 @@ class SensorBus {
   // next request is never taken as that request's reply.
   // no_reply, crc_mismatch and malformed_reply are retried; exception_response
   // and io_error are not. At most 1 + retries request frames are sent, and the
-  // result reports the last attempt. After io_error the port is closed and
-  // opened again on its next read(). A failed transaction is a PointReading
+  // result reports the last attempt. An open port keeps its node until an
+  // io_error closes it. Each open resolves the current device path. If the
+  // path is unresolved or another port of this bus holds the node open, the
+  // read reports timeout with io_error and zero attempts. A failed transaction is a PointReading
   // with its quality and fault, never a ReadError; an unknown point name is
   // ReadError::unknown_point and sends nothing.
   [[nodiscard]] Result<PointReading, ReadError> read(std::string_view point);

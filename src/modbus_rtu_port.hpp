@@ -38,14 +38,16 @@ class ModbusRtuPort {
   ModbusRtuPort(ModbusRtuPort&&) = delete;
   ModbusRtuPort& operator=(ModbusRtuPort&&) = delete;
 
-  // Reads `count` registers from `first` of `slave` with `function`, opening
-  // the device first if it is not open. Before every request frame, the first
+  [[nodiscard]] bool open(const std::filesystem::path& node);
+  void close() noexcept;
+
+  // Reads `count` registers from `first` of `slave` on an open device.
+  // Before every request frame, the first
   // and each retry, it waits until the line has been silent for the
   // inter-frame silence since the last frame sent or received, discarding the
   // receive buffer. no_reply, crc_mismatch and
   // malformed_reply are retried up to the port's retries; exception_response
-  // is not retried; io_error closes the device, which the next call opens
-  // again.
+  // and io_error are not retried. The caller closes the device on io_error.
   [[nodiscard]] Exchange read_registers(std::uint8_t slave, ReadFunction function,
                                         std::uint16_t first, std::uint16_t count);
 
@@ -58,9 +60,5 @@ class ModbusRtuPort {
 // to whole microseconds, or 1.75 ms above 19200 baud. About 4.0 ms at 9600 baud
 // and 2.0 ms at 19200.
 [[nodiscard]] std::chrono::microseconds inter_frame_silence(std::uint32_t baud) noexcept;
-
-// The path to open for `port`. Stable port names (#55) plug in here; for now
-// it is PortConfig::device unchanged.
-[[nodiscard]] std::filesystem::path resolve_device(const PortConfig& port);
 
 }  // namespace phm::sensor_io::detail

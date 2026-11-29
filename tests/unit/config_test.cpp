@@ -422,3 +422,59 @@ TEST(SensorBusCreate, KeepsTheConfigurationWithItsDefaults) {
   EXPECT_EQ(bus->config().ports.at(0).serial.baud, 19200U);
   EXPECT_EQ(bus->config().points.at(0).name, "point-1");
 }
+
+namespace {
+
+void expect_device_error(const sio::ConfigError& error, std::string_view pointer,
+                         std::string_view message) {
+  EXPECT_EQ(error.pointer, pointer);
+  EXPECT_EQ(error.message, message);
+}
+
+}  // namespace
+
+TEST(ConfigDevice, RejectsEnumerationOrderPathsAfterLexicalNormalization) {
+  constexpr std::string_view message =
+      "enumeration-order device node; configure a /dev/serial/by-path/ or /dev/serial/by-id/ "
+      "link or a fixed symlink";
+  for (const char* device : {"/dev/./ttyUSB0", "/dev/ttyACM12", "/dev/sub/../ttyUSB42"}) {
+    const auto parsed = sio::parse_config(defaults_with("/dev/ttyTEST0", device));
+    ASSERT_FALSE(parsed) << device;
+    expect_device_error(parsed.error(), "/ports/0/device", message);
+
+    auto config = defaults_config();
+    config.ports.at(0).device = device;
+    expect_device_error(sio::validate(config).value_or(sio::ConfigError{}), "/ports/0/device",
+                        message);
+  }
+}
+
+TEST(ConfigDevice, AcceptsFixedAndStablePathsWithoutAccessingTheFilesystem) {
+  auto config = defaults_config();
+  for (const char* device :
+       {"/dev/ttyS1", "/dev/serial/by-id/usb-example_adapter_SN0001-if00-port0", "/dev/ttyUSB",
+        "/dev/serial/by-path/ttyUSB0-port0"}) {
+    config.ports.at(0).device = device;
+    EXPECT_FALSE(sio::validate(config)) << device;
+  }
+}
+
+TEST(ConfigDevice, ReportsDuplicateDeviceTextOnTheLaterPort) {
+  auto config = defaults_config();
+  auto other = config.ports.at(0);
+  other.name = "line-b";
+  config.ports.push_back(other);
+  expect_device_error(sio::validate(config).value_or(sio::ConfigError{}), "/ports/1/device",
+                      "same device as /ports/0/device");
+
+  config.ports.at(1).device = "/dev//ttyTEST0";
+  EXPECT_FALSE(sio::validate(config));
+}
+
+TEST(ConfigDevice, RejectsEmbeddedNulInDeviceText) {
+  const auto parsed =
+      sio::parse_config(defaults_with("/dev/ttyTEST0", R"(/dev/ttyUSB0\u0000ignored)"));
+  ASSERT_FALSE(parsed);
+  EXPECT_EQ(parsed.error().pointer, "/ports/0/device");
+  EXPECT_EQ(parsed.error().message, "must not contain a NUL byte");
+}
