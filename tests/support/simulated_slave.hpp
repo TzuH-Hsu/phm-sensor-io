@@ -95,7 +95,7 @@ class SimulatedSlave {
   using Request = std::array<std::uint8_t, 8>;
 
   struct ReceivedRequest {
-    Request frame;
+    Request frame{};
     std::chrono::steady_clock::time_point received;
   };
 

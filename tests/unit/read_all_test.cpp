@@ -50,13 +50,18 @@ sio::SensorBus make_bus(sio::BusConfig config) {
   return std::move(bus).value();
 }
 
+void expect_status(const sio::PointReading& reading, std::string_view point, sio::Quality quality,
+                   sio::Fault fault, int attempts) {
+  EXPECT_EQ(reading.point, point);
+  EXPECT_EQ(reading.quality, quality);
+  EXPECT_EQ(reading.fault, fault);
+  EXPECT_EQ(reading.exception_code, std::nullopt);
+  EXPECT_EQ(reading.attempts, attempts);
+}
+
 void expect_success(const sio::PointReading& reading, std::string_view point, std::uint16_t word,
                     double decoded) {
-  EXPECT_EQ(reading.point, point);
-  EXPECT_EQ(reading.quality, sio::Quality::ok);
-  EXPECT_EQ(reading.fault, sio::Fault::none);
-  EXPECT_EQ(reading.exception_code, std::nullopt);
-  EXPECT_EQ(reading.attempts, 1);
+  expect_status(reading, point, sio::Quality::ok, sio::Fault::none, 1);
   ASSERT_EQ(reading.values.size(), 1U);
   EXPECT_EQ(reading.values.front().name, "v");
   EXPECT_EQ(reading.values.front().raw, std::vector<std::uint16_t>{word});
@@ -65,11 +70,7 @@ void expect_success(const sio::PointReading& reading, std::string_view point, st
 
 void expect_failure(const sio::PointReading& reading, std::string_view point, sio::Quality quality,
                     sio::Fault fault, int attempts) {
-  EXPECT_EQ(reading.point, point);
-  EXPECT_EQ(reading.quality, quality);
-  EXPECT_EQ(reading.fault, fault);
-  EXPECT_EQ(reading.exception_code, std::nullopt);
-  EXPECT_EQ(reading.attempts, attempts);
+  expect_status(reading, point, quality, fault, attempts);
   ASSERT_EQ(reading.values.size(), 1U);
   EXPECT_EQ(reading.values.front().name, "v");
   EXPECT_TRUE(reading.values.front().raw.empty());
@@ -167,14 +168,10 @@ TEST_F(ReadAllTest, EveryPortReceivesItsRequestBeforeAnyReplies) {
 
   auto bus = make_bus(config_);
   const auto readings = bus.read_all();
-  for (auto* slave : slaves) {
-    slave->hold_replies_until({});
-  }
   ASSERT_EQ(readings.size(), slaves.size());
-  for (const auto& reading : readings) {
-    EXPECT_EQ(reading.quality, sio::Quality::ok) << reading.point;
-    EXPECT_EQ(reading.attempts, 1) << reading.point;
-  }
+  EXPECT_TRUE(std::ranges::all_of(readings, [](const auto& reading) {
+    return reading.quality == sio::Quality::ok && reading.attempts == 1;
+  }));
   const std::array names{"request_a1", "request_b1", "request_c1", "request_d1"};
   for (std::size_t i = 0; i < slaves.size(); ++i) {
     EXPECT_EQ(slaves.at(i)->request_frames(), std::vector<Frame>{poll_frame(names.at(i))});
