@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -59,12 +60,17 @@ class SimulatedSlave {
   // Sets the byte count field to `byte_count` and sends that many data bytes.
   void reply_with_byte_count(std::uint8_t byte_count, std::size_t count);
   void reply_exception(std::uint8_t exception_code, std::size_t count);
-  // Sends the next `count` replies `delay` after their request arrived. The
-  // delay is spent on the serving thread, so a request that arrives meanwhile
-  // is read only after the late reply has been written.
+  // Sends the next `count` replies `delay` after their request arrived.
+  // Requests received during the delay are handled after the late reply.
   void reply_late(std::chrono::milliseconds delay, std::size_t count);
   // Holds every reply until `release` returns true (for the concurrency test of #57).
   void hold_replies_until(std::function<bool()> release);
+
+  // Every reply is sent `delay` after its request has been received completely.
+  void delay_replies(std::chrono::milliseconds delay);
+  // Requests whose first byte arrived while the slave still owed an earlier
+  // reply. Requests that the slave stays silent on do not leave it busy.
+  [[nodiscard]] std::size_t requests_while_busy() const;
 
   [[nodiscard]] std::size_t requests_received() const;
   [[nodiscard]] std::vector<std::vector<std::uint8_t>> request_frames() const;
@@ -88,8 +94,22 @@ class SimulatedSlave {
   // slave, function, first (2), count (2), CRC (2): every 0x03 and 0x04 request.
   using Request = std::array<std::uint8_t, 8>;
 
+  struct ReceivedRequest {
+    Request frame;
+    std::chrono::steady_clock::time_point received;
+  };
+
+  struct RequestInput {
+    Request partial{};
+    std::size_t size = 0;
+    std::deque<ReceivedRequest> complete;
+  };
+
   void serve();
-  void handle(const Request& request, std::chrono::steady_clock::time_point received);
+  bool receive(RequestInput& input, int timeout_ms, bool busy);
+  void handle(const ReceivedRequest& request, RequestInput& input);
+  void wait_to_reply(std::chrono::steady_clock::time_point due,
+                     const std::function<bool()>& release, RequestInput& input);
   // The reply to `request` with the pending faults applied; empty for none.
   std::vector<std::uint8_t> reply_to(const Request& request);
   std::vector<std::uint8_t> read_reply(std::uint8_t function, std::uint16_t first,
@@ -112,6 +132,8 @@ class SimulatedSlave {
   Pending<std::uint8_t> exception_;
   Pending<std::chrono::milliseconds> late_;
   std::function<bool()> release_;
+  std::chrono::milliseconds reply_delay_{0};
+  std::atomic<std::size_t> requests_while_busy_{0};
   std::vector<std::vector<std::uint8_t>> frames_;
   std::vector<FrameTimes> times_;
 

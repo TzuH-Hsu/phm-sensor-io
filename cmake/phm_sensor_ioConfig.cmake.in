@@ -16,6 +16,7 @@
 # does not need it.
 include(CMakeFindDependencyMacro)
 find_dependency(PkgConfig)
+find_dependency(Threads)
 if(NOT TARGET PkgConfig::PHM_SENSOR_IO_LIBMODBUS)
   pkg_check_modules(PHM_SENSOR_IO_LIBMODBUS QUIET IMPORTED_TARGET libmodbus)
   if(NOT PHM_SENSOR_IO_LIBMODBUS_FOUND)

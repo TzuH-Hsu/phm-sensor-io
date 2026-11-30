@@ -25,9 +25,11 @@ target_include_directories(phm_sensor_io
 target_compile_features(phm_sensor_io PUBLIC cxx_std_20)
 # nlohmann/json is header-only, so it is needed only while building; the
 # installed package does not refer to it.
+find_package(Threads REQUIRED)
 target_link_libraries(phm_sensor_io
   PRIVATE
     PkgConfig::PHM_SENSOR_IO_LIBMODBUS
+    Threads::Threads
     "$<BUILD_INTERFACE:nlohmann_json::nlohmann_json>")
 set_target_properties(phm_sensor_io PROPERTIES
   VERSION "${PROJECT_VERSION}"
