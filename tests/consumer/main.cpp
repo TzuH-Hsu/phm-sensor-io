@@ -43,6 +43,11 @@ int main() {
     std::cerr << "consumer: expected io_error from a device that does not exist\n";
     return EXIT_FAILURE;
   }
+  const auto readings = bus->read_all();
+  if (readings.size() != 1 || readings.front().fault != sio::Fault::io_error) {
+    std::cerr << "consumer: expected one failed point from read_all()\n";
+    return EXIT_FAILURE;
+  }
   std::cout << "consumer: point-1 " << sio::to_string(reading->quality) << " ("
             << sio::to_string(reading->fault) << ")\n";
   return EXIT_SUCCESS;

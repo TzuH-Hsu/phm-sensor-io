@@ -4,16 +4,20 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -46,6 +50,13 @@ struct SensorBus::Impl {
  private:
   friend class SensorBus;
 
+  struct PointEntry;
+
+  struct ScheduledPoint {
+    std::size_t index;
+    const PointEntry* entry;
+  };
+
   // One serial line and the lock that keeps one request outstanding on it.
   struct Port {
     explicit Port(const PortConfig& settings) : config(settings), line(settings) {}
@@ -58,6 +69,7 @@ struct SensorBus::Impl {
     const PortConfig& config;
     detail::ModbusRtuPort line;
     std::optional<std::filesystem::path> node;  // set only while the line is open
+    std::vector<ScheduledPoint> points;         // in configuration order
   };
 
   // Where a point is read from, worked out once in create(). The pointers stay
@@ -96,6 +108,8 @@ struct SensorBus::Impl {
     open_nodes.erase(*port.node);
     port.node.reset();
   }
+
+  PointReading read_point(const PointEntry& entry);
 
   BusConfig config;
   std::mutex open_nodes_mutex;
@@ -137,15 +151,21 @@ Result<SensorBus, ConfigError> SensorBus::create(BusConfig config) {
     const auto& added = impl->ports.emplace_back(std::make_unique<Impl::Port>(port));
     ports_by_name.emplace(port.name, added.get());
   }
+  index = 0;
   for (const PointConfig& point : impl->config.points) {
     const detail::RegisterSpan span = detail::register_span(point.values);
-    impl->points.emplace(point.name,
-                         Impl::PointEntry{
-                             .point = &point,
-                             .port = ports_by_name.at(point.port),
-                             .first = static_cast<std::uint16_t>(span.first),
-                             .count = static_cast<std::uint16_t>(detail::register_count(span)),
-                         });
+    auto* port = ports_by_name.at(point.port);
+    const auto entry =
+        impl->points
+            .emplace(point.name,
+                     Impl::PointEntry{
+                         .point = &point,
+                         .port = port,
+                         .first = static_cast<std::uint16_t>(span.first),
+                         .count = static_cast<std::uint16_t>(detail::register_count(span)),
+                     })
+            .first;
+    port->points.push_back({.index = index++, .entry = &entry->second});
   }
   return SensorBus(std::move(impl));
 }
@@ -156,18 +176,21 @@ Result<PointReading, ReadError> SensorBus::read(std::string_view point) {
   if (found == impl_->points.end()) {
     return Unexpected<ReadError>{ReadError::unknown_point};
   }
-  const Impl::PointEntry& entry = found->second;
-  const PointConfig& config = *entry.point;
-  Impl::Port& port = *entry.port;
+  return impl_->read_point(found->second);
+}
+
+PointReading SensorBus::Impl::read_point(const PointEntry& entry) {
+  const PointConfig& point = *entry.point;
+  Port& port = *entry.port;
 
   detail::Exchange exchange;
   {
     const std::scoped_lock lock(port.mutex);
-    if (port.node || impl_->open_port(port)) {
+    if (port.node || open_port(port)) {
       exchange =
-          port.line.read_registers(config.slave_address, config.function, entry.first, entry.count);
+          port.line.read_registers(point.slave_address, point.function, entry.first, entry.count);
       if (exchange.fault == Fault::io_error) {
-        impl_->close_port(port);
+        close_port(port);
       }
     } else {
       exchange.fault = Fault::io_error;
@@ -175,14 +198,14 @@ Result<PointReading, ReadError> SensorBus::read(std::string_view point) {
   }
 
   PointReading reading;
-  reading.point = config.name;
+  reading.point = point.name;
   reading.quality = quality_of(exchange.fault);
   reading.fault = exchange.fault;
   reading.exception_code = exchange.exception_code;
   reading.attempts = exchange.attempts;
-  reading.values.reserve(config.values.size());
+  reading.values.reserve(point.values.size());
   const std::span<const std::uint16_t> words(exchange.words);
-  for (const ValueConfig& value : config.values) {
+  for (const ValueConfig& value : point.values) {
     ValueReading value_reading{.name = value.name, .raw = {}, .value = {}, .unit = value.unit};
     if (exchange.fault == Fault::none) {
       const auto raw =
@@ -196,6 +219,53 @@ Result<PointReading, ReadError> SensorBus::read(std::string_view point) {
     reading.values.push_back(std::move(value_reading));
   }
   return reading;
+}
+
+std::vector<PointReading> SensorBus::read_all() {
+  assert(impl_ != nullptr && "read_all() on a moved-from SensorBus");
+  std::vector<PointReading> readings(impl_->config.points.size());
+  std::vector<const Impl::Port*> active;
+  active.reserve(impl_->ports.size());
+  for (const auto& port : impl_->ports) {
+    if (!port->points.empty()) {
+      active.push_back(port.get());
+    }
+  }
+
+  // Each worker owns its result slots and its exception slot until joined.
+  std::vector<std::exception_ptr> errors(active.size());
+  const auto read_port = [&](std::size_t index) {
+    try {
+      for (const auto& point : active.at(index)->points) {
+        readings.at(point.index) = impl_->read_point(*point.entry);
+      }
+    } catch (const std::bad_alloc&) {
+      errors.at(index) = std::current_exception();
+    }
+  };
+
+  std::vector<std::size_t> serial_ports{0};
+  serial_ports.reserve(active.size());
+  {
+    std::vector<std::jthread> workers;
+    workers.reserve(active.size() - 1);
+    for (std::size_t index = 1; index < active.size(); ++index) {
+      try {
+        workers.emplace_back(read_port, index);
+      } catch (const std::system_error&) {
+        serial_ports.push_back(index);
+      }
+    }
+    for (const std::size_t index : serial_ports) {
+      read_port(index);
+    }
+  }
+  for (const auto& error : errors) {
+    if (error) {
+      std::rethrow_exception(error);
+    }
+  }
+  return readings;
 }
 
 const BusConfig& SensorBus::config() const noexcept {

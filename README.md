@@ -39,7 +39,7 @@ Three ideas carry the whole library:
 
 ## Usage
 
-The caller builds or loads a configuration, creates a `SensorBus` from it, and calls `read()` for a point whenever its own polling cycle says so. The library has no timer and no thread of its own, and never stamps a time: the caller assigns sample times.
+The caller builds or loads a configuration and creates a `SensorBus` from it. Use `read()` for one point or `read_all()` for one pass over every point. The caller schedules polling cycles and assigns sample times.
 
 ```cpp
 #include "phm/sensor_io/sensor_io.hpp"
@@ -149,9 +149,35 @@ An unresolved path affects only that port.
 
 - **Errors.** Bus failures are only `quality` and `fault` in the `PointReading`. A point name that is not configured is `ReadError::unknown_point` and sends nothing. Configuration errors are `ConfigError`. The library throws nothing but `std::bad_alloc`.
 - **Line state.** Before every request frame, the first attempt of a `read()` as well as each retry, the line must have been silent for the RTU inter-frame silence since the last frame sent or received on the port (3.5 characters of 11 bits at the port's baud rate, about 4.0 ms at 9600 baud and 2.0 ms at 19200, or 1.75 ms above 19200 baud), and the port's receive buffer is discarded. Bytes that keep arriving are discarded until the line is quiet, for at most the response timeout. A reply that arrives before the next request is never taken as that request's reply; one that arrives after it cannot be told apart from that request's own reply. Discarded bytes are not reported and do not count as attempts.
-- **Retries.** `no_reply`, `crc_mismatch` and `malformed_reply` are retried; `exception_response` and `io_error` are not. One `read()` sends at most `1 + retries` request frames and reports the last attempt, so it takes at most about `(1 + retries) × response_timeout` plus the frame times and silences. libmodbus's own error recovery is off.
-- **Ports.** A port resolves its link at each open, beginning with its first `read()`. It keeps that node until an `io_error` closes the port. Each later read resolves again until it can reopen. While the link is unresolved or its node is already open under another port of the same bus, the read reports `timeout` with `io_error` and zero attempts.
-- **Threads.** `read()` may be called from several threads at once. The library holds one lock per port, so reads on one port run one after another and a serial line never has more than one request outstanding; reads on different ports run in parallel. `create`, move and destruction must not overlap with other calls on the same object.
+- **Retries.** `no_reply`, `crc_mismatch` and `malformed_reply` are retried; `exception_response` and `io_error` are not. One point transaction sends at most `1 + retries` request frames and reports the last attempt. libmodbus's own error recovery is off.
+- **Ports.** A port resolves its link at each open, beginning with its first point transaction. It keeps that node until an `io_error` closes the port. Each later read resolves again until it can reopen. While the link is unresolved or its node is already open under another port of the same bus, the read reports `timeout` with `io_error` and zero attempts.
+- **Threads.** `read()` and `read_all()` may overlap on the same bus. The library holds one lock per port, so reads on one port run one after another and a serial line never has more than one request outstanding; reads on different ports run in parallel. `create`, move and destruction must not overlap with other calls on the same object.
+
+### Polling all points
+
+`SensorBus::read_all()` returns a `std::vector<PointReading>` with one entry per
+configured point, including failed reads. Results follow `config().points`
+order and each entry identifies its point through `PointReading::point`.
+The pass uses the same transaction, retries, timeout, and quality rules as
+`read()`. A failure leaves later points on that port eligible to read and
+does not change what is read or reported on other ports.
+
+The calling thread reads the first configured port with points, and one
+`std::jthread` reads each other port with points. Each port reads its points
+in configuration order. Overlapping calls take and release the port lock
+for each point transaction, so they can interleave between points while
+keeping one request outstanding on each line. If a worker cannot start,
+the caller reads that port after its own. All workers join before the call
+returns or propagates a worker's `std::bad_alloc`.
+
+To plan a polling cycle under normal parallel operation, use the largest
+per-port workload. Sum the attempts and transaction times for the points on
+each port. Budget up to `1 + retries` attempts per point, allowing for request
+and reply frame transmission, the reply window, RTU inter-frame silence,
+and line cleanup on each attempt. On a persistently noisy line, cleanup
+alone can consume a full response timeout. Opening or reopening a port,
+lock waits, thread scheduling, and serial fallback also affect completion
+time.
 
 ## Getting started
 

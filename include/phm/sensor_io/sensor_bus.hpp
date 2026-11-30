@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// SensorBus: the ports and points of one configuration, read one point per call.
+// SensorBus: read points from the ports of one configuration.
 #pragma once
 
 #include <cstdint>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 #include "phm/sensor_io/config.hpp"
 #include "phm/sensor_io/reading.hpp"
@@ -18,17 +19,15 @@ enum class ReadError : std::uint8_t { unknown_point };
 
 // The ports and points of one validated configuration.
 //
-// Lifecycle: build or load a BusConfig, create(), then any number of read()
-// calls, then destruction. The library has no thread and no timer of its own:
-// the caller decides when to read and assigns sample times.
+// Lifecycle: build or load a BusConfig, create(), then read() or read_all().
+// The library creates threads only within read_all(). The caller schedules
+// polling cycles and assigns sample times.
 //
-// Threads: read() may be called from several threads at the same time. The
-// library holds one lock per port, so reads of points on the same port run one
-// after another and a serial line never has more than one request outstanding;
-// reads of points on different ports run in parallel. config() is safe from any
-// thread. create, move, move-assignment and the destructor must not overlap
-// with any other call on the same object; the destructor does not wait for a
-// read() in progress.
+// Threads: read() and read_all() may overlap on the same bus. The library
+// holds one lock per port for each point transaction, including its retries.
+// Overlapping calls can interleave between points on the same port. config()
+// is safe from any thread. create, move, move-assignment and destruction must
+// not overlap with any other call on the same object.
 //
 // Errors: the library throws nothing but std::bad_alloc. Using a moved-from
 // SensorBus is undefined behaviour.
@@ -62,6 +61,13 @@ class SensorBus {
   // with its quality and fault, never a ReadError; an unknown point name is
   // ReadError::unknown_point and sends nothing.
   [[nodiscard]] Result<PointReading, ReadError> read(std::string_view point);
+
+  // Reads every configured point once and returns one PointReading per point,
+  // in the order of config().points, failed reads included. Points on
+  // different ports are read concurrently; points on one port are read one
+  // after another, in configuration order. Each reading follows read(): its
+  // quality, fault, values, retries and timeout. Never stamps a time.
+  [[nodiscard]] std::vector<PointReading> read_all();
 
   // The configuration as validated, with every default filled in.
   [[nodiscard]] const BusConfig& config() const noexcept;
