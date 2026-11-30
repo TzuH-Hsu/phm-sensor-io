@@ -250,6 +250,11 @@ Error check_identification(const IdentificationConfig& identification, const std
   } else if (identification.count == 0 || identification.count > detail::kMaxRegisterSpan) {
     return error_at(at + "/count", detail::kIdentificationCountRule);
   }
+  const auto last_register =
+      static_cast<std::int64_t>(identification.register_address) + identification.count - 1;
+  if (last_register > detail::kRegisterMax) {
+    return error_at(at + "/count", "the identification read must end at or before register 65535");
+  }
   return std::nullopt;
 }
 

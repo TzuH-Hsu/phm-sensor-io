@@ -140,7 +140,7 @@ device and obtain its identification string.
 | --- | --- | --- | --- |
 | `function` | string | the point's function | `"read_holding_registers"` or `"read_input_registers"` |
 | `register` | integer | required | 0–65535, zero-based |
-| `count` | integer | 1 | 1–125 consecutive registers, or 1–2 for `decimal` |
+| `count` | integer | 1 | 1–125 consecutive registers, or 1–2 for `decimal`. The last register must be at most 65535. |
 | `format` | string | required | `decimal`, `hex`, `dotted_bytes` or `ascii` |
 
 `decimal` joins words high word first into an unsigned integer. `hex` writes
