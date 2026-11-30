@@ -171,7 +171,7 @@ Attempt transact(modbus_t* context, std::uint8_t slave, ReadFunction function, s
 }
 
 // A context for `config` with its device open, or empty when it cannot be opened.
-Context open_device(const PortConfig& config, const std::filesystem::path& device) {
+Context open_device(const PortConfig& config, const std::filesystem::path& device) noexcept {
   Context context{modbus_new_rtu(device.c_str(), static_cast<int>(config.serial.baud),
                                  parity_letter(config.serial.parity), 8, config.serial.stop_bits)};
   if (!context) {
@@ -264,7 +264,7 @@ ModbusRtuPort::ModbusRtuPort(PortConfig config)
 
 ModbusRtuPort::~ModbusRtuPort() = default;
 
-bool ModbusRtuPort::open(const std::filesystem::path& node) {
+bool ModbusRtuPort::open(const std::filesystem::path& node) noexcept {
   assert(!state_->context);
   state_->context = open_device(state_->config, node);
   return state_->context != nullptr;

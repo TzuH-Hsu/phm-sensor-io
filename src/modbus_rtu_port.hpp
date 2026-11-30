@@ -38,7 +38,7 @@ class ModbusRtuPort {
   ModbusRtuPort(ModbusRtuPort&&) = delete;
   ModbusRtuPort& operator=(ModbusRtuPort&&) = delete;
 
-  [[nodiscard]] bool open(const std::filesystem::path& node);
+  [[nodiscard]] bool open(const std::filesystem::path& node) noexcept;
   void close() noexcept;
 
   // Reads `count` registers from `first` of `slave` on an open device.

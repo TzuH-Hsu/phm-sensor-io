@@ -81,20 +81,22 @@ struct SensorBus::Impl {
     std::uint16_t count = 0;
   };
 
-  // Called with the port mutex held. The node mutex covers only ownership
-  // changes and is never held during a transaction.
+  // Called with the port mutex held. Reserve the node before opening it so
+  // another port cannot open an alias to it. Resolve and open independently
+  // of other ports.
   bool open_port(Port& port) {
-    const std::scoped_lock lock(open_nodes_mutex);
     auto node = detail::resolve_device(port.config);
     if (!node) {
       return false;
     }
-    const auto [where, inserted] = open_nodes.insert(*node);
-    if (!inserted) {
-      return false;
+    {
+      const std::scoped_lock lock(open_nodes_mutex);
+      if (!open_nodes.insert(*node).second) {
+        return false;
+      }
     }
     if (!port.line.open(*node)) {
-      open_nodes.erase(where);
+      release_node(*node);
       return false;
     }
     port.node = std::move(node);
@@ -103,10 +105,15 @@ struct SensorBus::Impl {
 
   void close_port(Port& port) {
     assert(port.node);
-    const std::scoped_lock lock(open_nodes_mutex);
+    // Keep the reservation until the serial line has actually closed.
     port.line.close();
-    open_nodes.erase(*port.node);
+    release_node(*port.node);
     port.node.reset();
+  }
+
+  void release_node(const std::filesystem::path& node) {
+    const std::scoped_lock lock(open_nodes_mutex);
+    open_nodes.erase(node);
   }
 
   PointReading read_point(const PointEntry& entry);
