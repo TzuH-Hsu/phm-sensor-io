@@ -96,6 +96,7 @@ A configuration is a JSON document (`parse_config`, `load_config`) or a `BusConf
 | point `slave_address` | integer | required | 1–247 (0 is broadcast) |
 | point `function` | string | required | `"read_holding_registers"` (0x03) or `"read_input_registers"` (0x04) |
 | point `values` | array | required | at least 1; the values span 1–125 registers, read in one request |
+| point `identification` | object | absent | optional settings for a [point probe](#probing-points) |
 | value `name` | string | required | `^[A-Za-z0-9_.-]{1,32}$`, unique within the point |
 | value `register` | integer | required | 0–65535; a 32-bit value takes this register and the next, so it cannot start at 65535 |
 | value `type` | string | required | `"int16"`, `"uint16"` (1 register), `"int32"`, `"uint32"`, `"float32"` (2 registers) |
@@ -129,7 +130,43 @@ it and rejects canonical duplicates at the later port's `device` entry.
 canonical node for every port in configuration order without opening devices.
 An unresolved path affects only that port.
 
-### Readings and quality
+### Probing points
+
+`SensorBus::probe(point)` checks whether a configured device responds. When the
+point has an `identification` object, the probe uses that read to check the
+device and obtain its identification string.
+
+| Identification key | Type | Default | Rule |
+| --- | --- | --- | --- |
+| `function` | string | the point's function | `"read_holding_registers"` or `"read_input_registers"` |
+| `register` | integer | required | 0–65535, zero-based |
+| `count` | integer | 1 | 1–125 consecutive registers, or 1–2 for `decimal` |
+| `format` | string | required | `decimal`, `hex`, `dotted_bytes` or `ascii` |
+
+`decimal` joins words high word first into an unsigned integer. `hex` writes
+four lowercase digits per word. `dotted_bytes` writes each byte as an unsigned
+decimal number, high byte first, separated by dots. `ascii` reads bytes high
+byte first, trims trailing NUL and space bytes, and accepts only printable
+ASCII in the remaining text. A string can be empty and still decode
+successfully. Configuration errors point into the object, for example
+`/points/0/identification/count`.
+
+Without identification, the probe reads one register at the point's lowest
+value address with the point's function and reports `not_configured`. With
+identification configured, the status is `decoded`, `not_decodable` or
+`read_failed`. Only `decoded` carries a string.
+
+A valid register reply or a valid exception response from the addressed
+device counts as responding. A malformed reply, CRC mismatch, timeout or
+I/O error reports `responding = false`. The result carries the final fault,
+exception code when applicable and number of frames sent. An unknown point
+returns `ReadError::unknown_point` without I/O.
+
+Every call uses the same per-port lock, open step, timeout and retry rules
+as `read()`. The probe issues a fresh transaction and leaves per-point
+reading state untouched.
+
+## Readings and quality
 
 `read()` sends one request per point and returns a `PointReading`: one `quality` for the whole read, the exact `fault` behind it, the `exception_code` of an exception response, the number of request frames sent (`attempts`), and one `ValueReading` per configured value, in configuration order. A failed read is still a result; it is never dropped or filled in from an earlier read.
 

@@ -8,27 +8,27 @@
 #include <string_view>
 
 #include "phm/sensor_io/config.hpp"
+#include "phm/sensor_io/probe.hpp"
 #include "phm/sensor_io/reading.hpp"
 #include "phm/sensor_io/result.hpp"
 
 namespace phm::sensor_io {
 
-// Caller errors of SensorBus::read. Bus failures are never a ReadError.
+// Caller errors of SensorBus::read and SensorBus::probe. Bus failures are never a ReadError.
 enum class ReadError : std::uint8_t { unknown_point };
 
 // The ports and points of one validated configuration.
 //
-// Lifecycle: build or load a BusConfig, create(), then any number of read()
+// Lifecycle: build or load a BusConfig, create(), then any number of read() or probe()
 // calls, then destruction. The library has no thread and no timer of its own:
 // the caller decides when to read and assigns sample times.
 //
-// Threads: read() may be called from several threads at the same time. The
-// library holds one lock per port, so reads of points on the same port run one
-// after another and a serial line never has more than one request outstanding;
-// reads of points on different ports run in parallel. config() is safe from any
+// Threads: read() and probe() may run concurrently. The library holds one
+// lock per port, so transactions on the same port run one after another and
+// transactions on different ports can run in parallel. config() is safe from any
 // thread. create, move, move-assignment and the destructor must not overlap
 // with any other call on the same object; the destructor does not wait for a
-// read() in progress.
+// transaction in progress.
 //
 // Errors: the library throws nothing but std::bad_alloc. Using a moved-from
 // SensorBus is undefined behaviour.
@@ -37,7 +37,7 @@ class SensorBus {
   // Validates and takes ownership of `config`. Resolves each port's device
   // path without opening it. Two paths resolving to the same canonical node
   // are a ConfigError on the later port's device. Unresolved paths are allowed.
-  // Each port opens on the first read() of one of its points.
+  // Each port opens on the first read() or probe() of one of its points.
   [[nodiscard]] static Result<SensorBus, ConfigError> create(BusConfig config);
 
   SensorBus(SensorBus&& other) noexcept;
@@ -62,6 +62,14 @@ class SensorBus {
   // with its quality and fault, never a ReadError; an unknown point name is
   // ReadError::unknown_point and sends nothing.
   [[nodiscard]] Result<PointReading, ReadError> read(std::string_view point);
+
+  // Sends the configured identification read, or reads one register at
+  // the point's lowest value address with the point's function. Uses the
+  // same port opening, locking, timeout and retry behavior as read(). Every
+  // call reads the device without caching or changing per-point reading state.
+  // Bus outcomes are in ProbeResult. An unknown point returns
+  // ReadError::unknown_point without I/O.
+  [[nodiscard]] Result<ProbeResult, ReadError> probe(std::string_view point);
 
   // The configuration as validated, with every default filled in.
   [[nodiscard]] const BusConfig& config() const noexcept;
