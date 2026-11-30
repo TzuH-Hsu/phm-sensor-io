@@ -478,3 +478,83 @@ TEST(ConfigDevice, RejectsEmbeddedNulInDeviceText) {
   EXPECT_EQ(parsed.error().pointer, "/ports/0/device");
   EXPECT_EQ(parsed.error().message, "must not contain a NUL byte");
 }
+
+TEST(ConfigIdentification, LoadsEveryField) {
+  const auto config = sio::load_config(fixture_path("config/identification.json"));
+  ASSERT_TRUE(config) << config.error().message;
+  const auto& identification = config->points.at(0).identification;
+  if (!identification.has_value()) {
+    FAIL() << "expected identification settings";
+  }
+  EXPECT_EQ(identification->function, sio::ReadFunction::read_holding_registers);
+  EXPECT_EQ(identification->register_address, 512);
+  EXPECT_EQ(identification->count, 2);
+  EXPECT_EQ(identification->format, sio::IdentificationFormat::dotted_bytes);
+  EXPECT_FALSE(defaults_config().points.at(0).identification);
+}
+
+TEST(ConfigIdentification, EnforcesRulesAndReportsNestedPointers) {
+  const auto with = [](std::string_view value) {
+    return defaults_with(R"("values":)",
+                         "\"identification\": " + std::string(value) + ", \"values\":");
+  };
+  const std::string at = "/points/0/identification";
+  expect_pointers({
+      {.document = with("null"), .pointer = at},
+      {.document = with(R"({"register": 0})"), .pointer = at + "/format"},
+      {.document = with(R"({"format": "hex"})"), .pointer = at + "/register"},
+      {.document = with(R"({"register": 0, "format": "other"})"), .pointer = at + "/format"},
+      {.document = with(R"({"register": 0, "format": "hex", "x/y~": 0})"),
+       .pointer = at + "/x~1y~0"},
+      {.document = with(R"({"register": 0, "format": "hex", "function": null})"),
+       .pointer = at + "/function"},
+      {.document = with(R"({"register": 0, "format": "hex", "function": "other"})"),
+       .pointer = at + "/function"},
+      {.document = with(R"({"register": -1, "format": "hex"})"), .pointer = at + "/register"},
+      {.document = with(R"({"register": 65536, "format": "hex"})"), .pointer = at + "/register"},
+      {.document = with(R"({"register": 65535, "format": "hex"})"), .pointer = "accepted"},
+      {.document = with(R"({"register": 0, "format": "hex", "count": 0})"),
+       .pointer = at + "/count"},
+      {.document = with(R"({"register": 0, "format": "hex", "count": 125})"),
+       .pointer = "accepted"},
+      {.document = with(R"({"register": 0, "format": "hex", "count": 126})"),
+       .pointer = at + "/count"},
+      {.document = with(R"({"register": 0, "format": "hex", "count": 1.0})"),
+       .pointer = at + "/count"},
+      {.document = with(R"({"register": 0, "format": "decimal", "count": 2})"),
+       .pointer = "accepted"},
+      {.document = with(R"({"register": 0, "format": "decimal", "count": 3})"),
+       .pointer = at + "/count"},
+  });
+  const auto config = sio::parse_config(with(R"({"register": 512, "format": "hex"})"));
+  ASSERT_TRUE(config) << config.error().message;
+  const auto& identification = config->points.at(0).identification;
+  if (!identification.has_value()) {
+    FAIL() << "expected identification settings";
+  }
+  EXPECT_FALSE(identification->function);
+  EXPECT_EQ(identification->count, 1);
+}
+
+TEST(ConfigIdentification, ValidatesProgrammaticConfigurationAtCreation) {
+  auto config = defaults_config();
+  sio::IdentificationConfig identification{
+      .function = {}, .count = 3, .format = sio::IdentificationFormat::decimal};
+  config.points.at(0).identification = identification;
+  EXPECT_EQ(validate_pointer(config), "/points/0/identification/count");
+  const auto bus = sio::SensorBus::create(config);
+  ASSERT_FALSE(bus);
+  EXPECT_EQ(bus.error().pointer, "/points/0/identification/count");
+
+  identification.count = 1;
+  // These fixed-underlying enums can hold unnamed values. Exercise their rejection.
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+  identification.format = static_cast<sio::IdentificationFormat>(255);
+  config.points.at(0).identification = identification;
+  EXPECT_EQ(validate_pointer(config), "/points/0/identification/format");
+  identification.format = sio::IdentificationFormat::hex;
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+  identification.function = static_cast<sio::ReadFunction>(0);
+  config.points.at(0).identification = identification;
+  EXPECT_EQ(validate_pointer(config), "/points/0/identification/function");
+}

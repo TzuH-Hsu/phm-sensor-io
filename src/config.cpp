@@ -224,6 +224,35 @@ Error check_values(const std::vector<ValueConfig>& values, const std::string& at
   return std::nullopt;
 }
 
+bool is_read_function(ReadFunction function) {
+  return function == ReadFunction::read_holding_registers ||
+         function == ReadFunction::read_input_registers;
+}
+
+Error check_identification(const IdentificationConfig& identification, const std::string& at) {
+  if (identification.function && !is_read_function(*identification.function)) {
+    return error_at(at + "/function", detail::kFunctionRule);
+  }
+  switch (identification.format) {
+    case IdentificationFormat::decimal:
+    case IdentificationFormat::hex:
+    case IdentificationFormat::dotted_bytes:
+    case IdentificationFormat::ascii:
+      break;
+    default:
+      return error_at(at + "/format", detail::kIdentificationFormatRule);
+  }
+  if (identification.format == IdentificationFormat::decimal) {
+    if (identification.count == 0 ||
+        identification.count > detail::kMaxDecimalIdentificationCount) {
+      return error_at(at + "/count", detail::kIdentificationDecimalCountRule);
+    }
+  } else if (identification.count == 0 || identification.count > detail::kMaxRegisterSpan) {
+    return error_at(at + "/count", detail::kIdentificationCountRule);
+  }
+  return std::nullopt;
+}
+
 Error check_point(const PointConfig& point, const std::set<std::string_view>& port_names,
                   std::set<std::string_view>& names, const std::string& at) {
   if (!detail::is_valid_name(point.name, detail::kPointNameMax)) {
@@ -239,11 +268,14 @@ Error check_point(const PointConfig& point, const std::set<std::string_view>& po
       point.slave_address > detail::kSlaveAddressMax) {
     return error_at(at + "/slave_address", detail::kSlaveAddressRule);
   }
-  if (point.function != ReadFunction::read_holding_registers &&
-      point.function != ReadFunction::read_input_registers) {
+  if (!is_read_function(point.function)) {
     return error_at(at + "/function", detail::kFunctionRule);
   }
-  return check_values(point.values, at + "/values");
+  if (Error error = check_values(point.values, at + "/values")) {
+    return error;
+  }
+  return point.identification ? check_identification(*point.identification, at + "/identification")
+                              : std::nullopt;
 }
 
 }  // namespace

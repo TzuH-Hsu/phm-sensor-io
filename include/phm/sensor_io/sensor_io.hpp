@@ -6,6 +6,7 @@
 
 #include "phm/sensor_io/config.hpp"           // IWYU pragma: export
 #include "phm/sensor_io/port_resolution.hpp"  // IWYU pragma: export
+#include "phm/sensor_io/probe.hpp"            // IWYU pragma: export
 #include "phm/sensor_io/quality.hpp"          // IWYU pragma: export
 #include "phm/sensor_io/reading.hpp"          // IWYU pragma: export
 #include "phm/sensor_io/result.hpp"           // IWYU pragma: export

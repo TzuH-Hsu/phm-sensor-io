@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "decode.hpp"
+#include "identification.hpp"
 #include "modbus_rtu_port.hpp"
 #include "port_resolution.hpp"
 
@@ -97,6 +98,20 @@ struct SensorBus::Impl {
     port.node.reset();
   }
 
+  detail::Exchange read_registers(const PointEntry& entry, ReadFunction function,
+                                  std::uint16_t first, std::uint16_t count) {
+    Port& port = *entry.port;
+    const std::scoped_lock lock(port.mutex);
+    if (!port.node && !open_port(port)) {
+      return detail::Exchange{.fault = Fault::io_error, .exception_code = {}, .words = {}};
+    }
+    auto exchange = port.line.read_registers(entry.point->slave_address, function, first, count);
+    if (exchange.fault == Fault::io_error) {
+      close_port(port);
+    }
+    return exchange;
+  }
+
   BusConfig config;
   std::mutex open_nodes_mutex;
   std::set<std::filesystem::path> open_nodes;
@@ -158,21 +173,7 @@ Result<PointReading, ReadError> SensorBus::read(std::string_view point) {
   }
   const Impl::PointEntry& entry = found->second;
   const PointConfig& config = *entry.point;
-  Impl::Port& port = *entry.port;
-
-  detail::Exchange exchange;
-  {
-    const std::scoped_lock lock(port.mutex);
-    if (port.node || impl_->open_port(port)) {
-      exchange =
-          port.line.read_registers(config.slave_address, config.function, entry.first, entry.count);
-      if (exchange.fault == Fault::io_error) {
-        impl_->close_port(port);
-      }
-    } else {
-      exchange.fault = Fault::io_error;
-    }
-  }
+  const auto exchange = impl_->read_registers(entry, config.function, entry.first, entry.count);
 
   PointReading reading;
   reading.point = config.name;
@@ -196,6 +197,40 @@ Result<PointReading, ReadError> SensorBus::read(std::string_view point) {
     reading.values.push_back(std::move(value_reading));
   }
   return reading;
+}
+
+Result<ProbeResult, ReadError> SensorBus::probe(std::string_view point) {
+  assert(impl_ != nullptr && "probe() on a moved-from SensorBus");
+  const auto found = impl_->points.find(point);
+  if (found == impl_->points.end()) {
+    return Unexpected<ReadError>{ReadError::unknown_point};
+  }
+  const Impl::PointEntry& entry = found->second;
+  const PointConfig& config = *entry.point;
+  const auto& identification = config.identification;
+  const auto exchange =
+      identification
+          ? impl_->read_registers(entry, identification->function.value_or(config.function),
+                                  identification->register_address, identification->count)
+          : impl_->read_registers(entry, config.function, entry.first, 1);
+
+  ProbeResult result{
+      .point = config.name,
+      .responding = exchange.fault == Fault::none || exchange.fault == Fault::exception_response,
+      .fault = exchange.fault,
+      .exception_code = exchange.exception_code,
+      .attempts = exchange.attempts,
+      .identification = {},
+  };
+  if (identification) {
+    result.identification_status = IdentificationStatus::read_failed;
+    if (exchange.fault == Fault::none) {
+      result.identification = detail::decode_identification(identification->format, exchange.words);
+      result.identification_status = result.identification ? IdentificationStatus::decoded
+                                                           : IdentificationStatus::not_decodable;
+    }
+  }
+  return result;
 }
 
 const BusConfig& SensorBus::config() const noexcept {

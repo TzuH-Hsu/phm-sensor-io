@@ -100,3 +100,13 @@ phm_sensor_io_add_unit_test(sensor_bus_ports_test
   SOURCES unit/sensor_bus_ports_test.cpp
   LIBS phm_sensor_io::phm_sensor_io phm_sensor_io_test_support
 )
+
+phm_sensor_io_add_unit_test(identification_test
+  SOURCES unit/identification_test.cpp
+  LIBS phm_sensor_io::phm_sensor_io phm_sensor_io_test_support nlohmann_json::nlohmann_json
+)
+target_include_directories(identification_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
+phm_sensor_io_add_unit_test(probe_test
+  SOURCES unit/probe_test.cpp
+  LIBS phm_sensor_io::phm_sensor_io phm_sensor_io_test_support
+)
