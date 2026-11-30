@@ -4,7 +4,6 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -57,7 +56,7 @@ struct SensorBus::Impl {
     std::mutex mutex;
     const PortConfig& config;
     detail::ModbusRtuPort line;
-    std::optional<std::filesystem::path> node;  // set only while the line is open
+    std::optional<detail::DeviceIdentity> node;  // set only while the line is open
   };
 
   // Where a point is read from, worked out once in create(). The pointers stay
@@ -73,7 +72,8 @@ struct SensorBus::Impl {
   // changes and is never held during a transaction.
   bool open_port(Port& port) {
     const std::scoped_lock lock(open_nodes_mutex);
-    auto node = detail::resolve_device(port.config);
+    const auto path = detail::resolve_device(port.config);
+    const auto node = path ? detail::device_identity(*path) : std::nullopt;
     if (!node) {
       return false;
     }
@@ -85,7 +85,7 @@ struct SensorBus::Impl {
       open_nodes.erase(where);
       return false;
     }
-    port.node = std::move(node);
+    port.node = node;
     return true;
   }
 
@@ -99,7 +99,7 @@ struct SensorBus::Impl {
 
   BusConfig config;
   std::mutex open_nodes_mutex;
-  std::set<std::filesystem::path> open_nodes;
+  std::set<detail::DeviceIdentity> open_nodes;
   std::vector<std::unique_ptr<Port>> ports;
   std::map<std::string, PointEntry, std::less<>> points;
 };
@@ -113,16 +113,18 @@ Result<SensorBus, ConfigError> SensorBus::create(BusConfig config) {
   if (std::optional<ConfigError> error = validate(config)) {
     return Unexpected<ConfigError>{std::move(*error)};
   }
-  std::map<std::filesystem::path, std::size_t> resolved_nodes;
+  std::map<detail::DeviceIdentity, std::size_t> resolved_nodes;
   std::size_t index = 0;
   for (const PortConfig& port : config.ports) {
-    if (auto node = detail::resolve_device(port)) {
+    const auto path = detail::resolve_device(port);
+    const auto node = path ? detail::device_identity(*path) : std::nullopt;
+    if (node) {
       const auto [first, inserted] = resolved_nodes.emplace(*node, index);
       if (!inserted) {
         return Unexpected<ConfigError>{ConfigError{
             .pointer = "/ports/" + std::to_string(index) + "/device",
             .message = "resolves to the same device node as /ports/" +
-                       std::to_string(first->second) + "/device: " + node->string(),
+                       std::to_string(first->second) + "/device: " + path->string(),
         }};
       }
     }

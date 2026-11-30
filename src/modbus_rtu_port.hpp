@@ -7,7 +7,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -16,6 +15,8 @@
 #include "phm/sensor_io/quality.hpp"
 
 namespace phm::sensor_io::detail {
+
+class DeviceIdentity;
 
 // The outcome of one read: the last attempt's fault and, when it is
 // Fault::none, the registers read.
@@ -38,7 +39,7 @@ class ModbusRtuPort {
   ModbusRtuPort(ModbusRtuPort&&) = delete;
   ModbusRtuPort& operator=(ModbusRtuPort&&) = delete;
 
-  [[nodiscard]] bool open(const std::filesystem::path& node);
+  [[nodiscard]] bool open(const DeviceIdentity& expected);
   void close() noexcept;
 
   // Reads `count` registers from `first` of `slave` on an open device.

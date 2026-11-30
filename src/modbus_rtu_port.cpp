@@ -34,6 +34,8 @@
 #include <utility>
 #include <vector>
 
+#include "port_resolution.hpp"
+
 namespace phm::sensor_io::detail {
 
 namespace {
@@ -264,10 +266,18 @@ ModbusRtuPort::ModbusRtuPort(PortConfig config)
 
 ModbusRtuPort::~ModbusRtuPort() = default;
 
-bool ModbusRtuPort::open(const std::filesystem::path& node) {
+bool ModbusRtuPort::open(const DeviceIdentity& expected) {
   assert(!state_->context);
-  state_->context = open_device(state_->config, node);
-  return state_->context != nullptr;
+  const auto& path = state_->config.device;
+  auto context = open_device(state_->config, path);
+  // An enumeration-order name may have been recycled since resolution. Open
+  // through the stable path and confirm it still names the reserved node.
+  if (!context || device_identity(modbus_get_socket(context.get())) != expected ||
+      device_identity(path) != expected) {
+    return false;
+  }
+  state_->context = std::move(context);
+  return true;
 }
 
 void ModbusRtuPort::close() noexcept {

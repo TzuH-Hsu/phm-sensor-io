@@ -100,3 +100,4 @@ phm_sensor_io_add_unit_test(sensor_bus_ports_test
   SOURCES unit/sensor_bus_ports_test.cpp
   LIBS phm_sensor_io::phm_sensor_io phm_sensor_io_test_support
 )
+target_include_directories(sensor_bus_ports_test PRIVATE "${PROJECT_SOURCE_DIR}/src")

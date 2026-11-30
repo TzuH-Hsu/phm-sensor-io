@@ -10,7 +10,9 @@
 
 #include "fake_device_tree.hpp"
 #include "fixtures.hpp"
+#include "modbus_rtu_port.hpp"
 #include "phm/sensor_io/sensor_io.hpp"
+#include "port_resolution.hpp"
 #include "simulated_slave.hpp"
 
 namespace sio = phm::sensor_io;
@@ -82,6 +84,48 @@ TEST(SensorBusPorts, RejectsDifferentLinksToTheSameNodeAtCreation) {
   EXPECT_EQ(bus.error().pointer, "/ports/1/device");
   EXPECT_EQ(bus.error().message, "resolves to the same device node as /ports/0/device: " +
                                      std::filesystem::canonical(tree.root() / "ttyUSB1").string());
+}
+
+TEST(SensorBusPorts, RejectsHardLinksToTheSameNodeAtCreation) {
+  const FakeDeviceTree tree(fixture_path("port_resolution/tree.json"));
+  const auto alias = tree.root() / "alias";
+  std::filesystem::create_hard_link(tree.root() / "ttyUSB1", alias);
+  sio::BusConfig config;
+  add_port(config, "1", tree.root() / kPathB);
+  add_port(config, "2", alias);
+
+  const auto bus = sio::SensorBus::create(config);
+  ASSERT_FALSE(bus);
+  EXPECT_EQ(bus.error().pointer, "/ports/1/device");
+  EXPECT_EQ(bus.error().message, "resolves to the same device node as /ports/0/device: " +
+                                     std::filesystem::canonical(alias).string());
+}
+
+TEST(SensorBusPorts, RejectsAnOpenWhenTheLinkChangedAfterResolution) {
+  FakeDeviceTree tree(fixture_path("port_resolution/tree.json"));
+  const SimulatedSlave first(kSlave);
+  SimulatedSlave second(kSlave);
+  second.set_input_registers(16, {80, 16});
+  tree.link(kPathA, first.device());
+  sio::BusConfig config;
+  add_port(config, "1", tree.root() / kPathA);
+  const auto expected = sio::detail::device_identity(tree.root() / kPathA);
+  if (!expected) {
+    FAIL() << "could not resolve the original node";
+  }
+  sio::detail::ModbusRtuPort line(config.ports.at(0));
+
+  tree.link(kPathA, second.device());
+  ASSERT_FALSE(line.open(*expected));
+  const auto current = sio::detail::device_identity(tree.root() / kPathA);
+  if (!current) {
+    FAIL() << "could not resolve the replacement node";
+  }
+  ASSERT_TRUE(line.open(*current));
+  const auto exchange = line.read_registers(kSlave, sio::ReadFunction::read_input_registers, 16, 2);
+  EXPECT_EQ(exchange.fault, sio::Fault::none);
+  EXPECT_EQ(first.requests_received(), 0U);
+  EXPECT_EQ(second.requests_received(), 1U);
 }
 
 TEST(SensorBusPorts, AnUnresolvedPortDoesNotPreventAnotherPortFromReading) {

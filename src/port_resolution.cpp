@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "port_resolution.hpp"
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <filesystem>
 #include <optional>
@@ -12,6 +14,22 @@
 #include "phm/sensor_io/port_resolution.hpp"
 
 namespace phm::sensor_io::detail {
+
+std::optional<DeviceIdentity> device_identity(const std::filesystem::path& path) {
+  struct stat status{};
+  if (stat(path.c_str(), &status) != 0) {
+    return std::nullopt;
+  }
+  return DeviceIdentity{status.st_dev, status.st_ino};
+}
+
+std::optional<DeviceIdentity> device_identity(int fd) {
+  struct stat status{};
+  if (fstat(fd, &status) != 0) {
+    return std::nullopt;
+  }
+  return DeviceIdentity{status.st_dev, status.st_ino};
+}
 
 std::optional<std::filesystem::path> resolve_device(const PortConfig& port) {
   // Filesystem operations would otherwise stop at the first NUL byte.
