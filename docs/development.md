@@ -42,7 +42,7 @@ Where each version is set:
 | --- | --- |
 | markdownlint-cli2, yamllint, actionlint, gitleaks, lychee | `scripts/install-ci-tools.sh` (the template's installer, kept identical to upstream) |
 | syft, CMake, Ninja (with the SHA-256 of the Ninja archive) | `scripts/tool-pins.extra` |
-| nlohmann/json and GoogleTest (with the SHA-256 of each release archive) | `cmake/Dependencies.cmake` |
+| nlohmann/json and GoogleTest (with the SHA-256 of each release archive) | `scripts/tool-pins.extra`, read by `cmake/Dependencies.cmake` |
 | libmodbus, pkg-config | The distribution's packages; CI installs `CI_SYSTEM_PACKAGES` (`Makefile`) with apt-get |
 | Minimum CMake, C++ standard | `CMakeLists.txt`, `CMakePresets.json` |
 | Node.js | `.github/workflows/ci.yml` (`node-version`) |

@@ -7,18 +7,40 @@
 # statically and its source is never copied into this repository. nlohmann/json
 # (MIT) is header-only and used only by src/config_json.cpp. An installed
 # nlohmann/json of the pinned version is used when present; otherwise the
-# release archive is downloaded and verified against the hash below.
+# release archive is downloaded and verified against the pinned hash.
 #
 # Tests: GoogleTest is a test-only dependency: it is not linked into the
 # library and is not delivered with it. It is pinned and fetched the same way.
 #
 # A sanitized build always builds the fetched dependencies from source, so the
 # test framework is instrumented like the code under test.
+#
+# The versions and archive sha256 digests of nlohmann/json and GoogleTest are
+# read from scripts/tool-pins.extra, the one place they are written; the weekly
+# scripts/check-tool-versions.sh reports a newer upstream release of either.
 include(FetchContent)
 
 if(PHM_SENSOR_IO_SANITIZE)
   set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE NEVER)
 endif()
+
+# Sets <version_var> and <sha256_var> from the row
+# `<tool> <version> <source> # sha256 <digest>` of scripts/tool-pins.extra.
+function(phm_sensor_io_pin tool version_var sha256_var)
+  set(pins "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/tool-pins.extra")
+  file(STRINGS "${pins}" row REGEX "^${tool}[ \t]")
+  if(NOT row MATCHES "^${tool}[ \t]+([0-9][0-9.]*)[ \t]+[^ \t]+[ \t]+#[ \t]*sha256[ \t]+([0-9a-f]+)[ \t]*$")
+    message(FATAL_ERROR "${pins}: expected one row '${tool} <version> <source> # sha256 <digest>'")
+  endif()
+  set(version "${CMAKE_MATCH_1}")
+  set(sha256 "${CMAKE_MATCH_2}")
+  string(LENGTH "${sha256}" length)
+  if(NOT length EQUAL 64)
+    message(FATAL_ERROR "${pins}: the ${tool} sha256 must be 64 hex digits")
+  endif()
+  set(${version_var} "${version}" PARENT_SCOPE)
+  set(${sha256_var} "${sha256}" PARENT_SCOPE)
+endfunction()
 
 # --- libmodbus ----------------------------------------------------------------
 # The imported target is PkgConfig::PHM_SENSOR_IO_LIBMODBUS. The installed
@@ -38,12 +60,12 @@ foreach(library IN LISTS PHM_SENSOR_IO_LIBMODBUS_LINK_LIBRARIES)
 endforeach()
 
 # --- nlohmann/json ------------------------------------------------------------
-set(PHM_SENSOR_IO_JSON_VERSION 3.12.0)
+phm_sensor_io_pin(nlohmann-json PHM_SENSOR_IO_JSON_VERSION _phm_sensor_io_json_sha256)
 
 FetchContent_Declare(
   nlohmann_json
   URL https://github.com/nlohmann/json/releases/download/v${PHM_SENSOR_IO_JSON_VERSION}/json.tar.xz
-  URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
+  URL_HASH SHA256=${_phm_sensor_io_json_sha256}
   DOWNLOAD_EXTRACT_TIMESTAMP ON
   FIND_PACKAGE_ARGS ${PHM_SENSOR_IO_JSON_VERSION} EXACT
 )
@@ -54,12 +76,12 @@ FetchContent_MakeAvailable(nlohmann_json)
 
 # --- GoogleTest ---------------------------------------------------------------
 if(PHM_SENSOR_IO_BUILD_TESTS)
-  set(PHM_SENSOR_IO_GTEST_VERSION 1.17.0)
+  phm_sensor_io_pin(googletest PHM_SENSOR_IO_GTEST_VERSION _phm_sensor_io_gtest_sha256)
 
   FetchContent_Declare(
     googletest
     URL https://github.com/google/googletest/releases/download/v${PHM_SENSOR_IO_GTEST_VERSION}/googletest-${PHM_SENSOR_IO_GTEST_VERSION}.tar.gz
-    URL_HASH SHA256=65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c
+    URL_HASH SHA256=${_phm_sensor_io_gtest_sha256}
     DOWNLOAD_EXTRACT_TIMESTAMP ON
     FIND_PACKAGE_ARGS ${PHM_SENSOR_IO_GTEST_VERSION} EXACT NAMES GTest
   )
