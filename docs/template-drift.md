@@ -49,6 +49,7 @@ copied from it.
 | .github/PROJECT_FIELDS.md — Area row | Points at this repo's own `.github/labels.yml` domains |
 | docs/adr/README.md — index | Lists only the ADRs this repository has (0001–0003, 0007, 0008) |
 | docs/adr/ADR-0008 — Date/Issue | Ported issue number, not the upstream one |
+| scripts/dependabot-policy.extra.json | This repository's Dependabot hold rules |
 
 ## Template files not taken
 
