@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -32,6 +33,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "port_resolution.hpp"
 
 namespace phm::sensor_io::detail {
 
@@ -170,8 +173,7 @@ Attempt transact(modbus_t* context, std::uint8_t slave, ReadFunction function, s
 }
 
 // A context for `config` with its device open, or empty when it cannot be opened.
-Context open_device(const PortConfig& config) {
-  const std::filesystem::path device = resolve_device(config);
+Context open_device(const PortConfig& config, const std::filesystem::path& device) {
   Context context{modbus_new_rtu(device.c_str(), static_cast<int>(config.serial.baud),
                                  parity_letter(config.serial.parity), 8, config.serial.stop_bits)};
   if (!context) {
@@ -193,8 +195,6 @@ Context open_device(const PortConfig& config) {
 }
 
 }  // namespace
-
-std::filesystem::path resolve_device(const PortConfig& port) { return port.device; }
 
 std::chrono::microseconds inter_frame_silence(std::uint32_t baud) noexcept {
   constexpr std::uint32_t kFixedAbove = 19200;
@@ -266,16 +266,30 @@ ModbusRtuPort::ModbusRtuPort(PortConfig config)
 
 ModbusRtuPort::~ModbusRtuPort() = default;
 
+bool ModbusRtuPort::open(const DeviceIdentity& expected) {
+  assert(!state_->context);
+  const auto& path = state_->config.device;
+  auto context = open_device(state_->config, path);
+  // An enumeration-order name may have been recycled since resolution. Open
+  // through the stable path and confirm it still names the reserved node.
+  if (!context || device_identity(modbus_get_socket(context.get())) != expected ||
+      device_identity(path) != expected) {
+    return false;
+  }
+  state_->context = std::move(context);
+  return true;
+}
+
+void ModbusRtuPort::close() noexcept {
+  // The next open watches the line for the full inter-frame silence.
+  state_->last_exchange.reset();
+  state_->context.reset();
+}
+
 Exchange ModbusRtuPort::read_registers(std::uint8_t slave, ReadFunction function,
                                        std::uint16_t first, std::uint16_t count) {
+  assert(state_->context);
   Exchange exchange;
-  if (!state_->context) {
-    state_->context = open_device(state_->config);
-    if (!state_->context) {
-      exchange.fault = Fault::io_error;
-      return exchange;
-    }
-  }
   const unsigned max_attempts = 1U + state_->config.transaction.retries;
   const std::chrono::microseconds silence = inter_frame_silence(state_->config.serial.baud);
   for (;;) {
@@ -289,13 +303,6 @@ Exchange ModbusRtuPort::read_registers(std::uint8_t slave, ReadFunction function
     exchange.fault = attempt.fault;
     exchange.exception_code = attempt.exception_code;
     exchange.words = std::move(attempt.words);
-    if (attempt.fault == Fault::io_error) {
-      // Whatever arrives while the device is closed is lost, so after the
-      // reopen prepare_line() watches the line for the full silence.
-      state_->last_exchange.reset();
-      state_->context.reset();  // opened again on the next read
-      break;
-    }
     if (!is_retried(attempt.fault) || exchange.attempts >= max_attempts) {
       break;
     }

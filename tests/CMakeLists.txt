@@ -16,6 +16,7 @@ find_package(Threads REQUIRED)
 # Test support, not installed: the simulated Modbus RTU slave and access to
 # the files under tests/fixtures/.
 add_library(phm_sensor_io_test_support STATIC
+  support/fake_device_tree.cpp
   support/fixtures.cpp
   support/simulated_slave.cpp
 )
@@ -90,3 +91,13 @@ add_test(NAME LibmodbusLinkage.SharedLibraryOnly
     "-DOTOOL=${PHM_SENSOR_IO_OTOOL}"
     "-DNM=${CMAKE_NM}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/check_libmodbus_linkage.cmake")
+
+phm_sensor_io_add_unit_test(port_resolution_test
+  SOURCES unit/port_resolution_test.cpp
+  LIBS phm_sensor_io::phm_sensor_io phm_sensor_io_test_support
+)
+phm_sensor_io_add_unit_test(sensor_bus_ports_test
+  SOURCES unit/sensor_bus_ports_test.cpp
+  LIBS phm_sensor_io::phm_sensor_io phm_sensor_io_test_support
+)
+target_include_directories(sensor_bus_ports_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
