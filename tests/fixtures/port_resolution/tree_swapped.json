@@ -1,0 +1,11 @@
+{
+  "nodes": {
+    "ttyUSB0": "connector-1.2",
+    "ttyUSB1": "connector-1.1"
+  },
+  "links": {
+    "serial/by-path/platform-example-usb-0:1.1:1.0-port0": "../../ttyUSB1",
+    "serial/by-path/platform-example-usb-0:1.2:1.0-port0": "../../ttyUSB0",
+    "serial/by-id/usb-example_adapter_SN0002-if00-port0": "../../ttyUSB0"
+  }
+}
