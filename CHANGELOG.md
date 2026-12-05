@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/TzuH-Hsu/phm-sensor-io/compare/v0.3.0...v0.3.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* turn off the Dependabot policy auto-merge with the App token ([#99](https://github.com/TzuH-Hsu/phm-sensor-io/issues/99)) ([e03825b](https://github.com/TzuH-Hsu/phm-sensor-io/commit/e03825b6564c1802bea47c4835b0a9f6ec440ad2))
+
 ## [0.3.0](https://github.com/TzuH-Hsu/phm-sensor-io/compare/v0.2.7...v0.3.0) (2026-10-21)
 
 
