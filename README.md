@@ -218,7 +218,7 @@ Runs every lint and both test builds, the same targets CI runs (`make ci-pr` is 
 
 More in [docs/development.md](docs/development.md#troubleshooting).
 
-There is no published package yet. Watch [releases](https://github.com/TzuH-Hsu/phm-sensor-io/releases) or the open issues for the first `v0.1.0`.
+Tagged versions are published on [GitHub Releases](https://github.com/TzuH-Hsu/phm-sensor-io/releases).
 
 ## Contributing
 
