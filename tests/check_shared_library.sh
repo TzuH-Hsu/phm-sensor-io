@@ -25,6 +25,14 @@ prefixes_used=0
 
 fail() { echo "check_shared_library: $*" >&2; exit 1; }
 
+# `make test-install` has just built build/dev. When that build downloaded
+# nlohmann/json, its copy is used here, so this check needs no download.
+dependencies=()
+json_source="$PWD/build/dev/_deps/nlohmann_json-src"
+if [ -d "$json_source" ]; then
+  dependencies=("-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=$json_source")
+fi
+
 # Leaves $prefix empty; what was installed there is set aside.
 new_prefix() {
   if [ -e "$prefix" ]; then
@@ -38,7 +46,8 @@ install_version() {
   cmake -S . -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
     -DBUILD_SHARED_LIBS=ON -DPHM_SENSOR_IO_BUILD_TESTS=OFF -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_PROJECT_phm_sensor_io_INCLUDE="$PWD/tests/override_version.cmake" \
-    -DPHM_SENSOR_IO_TEST_VERSION="$1" > "$work/build.log" 2>&1 \
+    -DPHM_SENSOR_IO_TEST_VERSION="$1" ${dependencies[@]+"${dependencies[@]}"} \
+    > "$work/build.log" 2>&1 \
     && cmake --build "$work/build" >> "$work/build.log" 2>&1 \
     && cmake --install "$work/build" --prefix "$prefix" >> "$work/build.log" 2>&1 \
     || { cat "$work/build.log" >&2; fail "building version $1 failed"; }
@@ -73,24 +82,26 @@ else
 fi
 
 # The program finds the library through the run path its build recorded, which
-# is $prefix/lib, so what is installed there is all the loader can choose from.
+# is $prefix/lib. The loader would then also search the system's directories, so
+# the versions are ones no release has: a copy installed on this machine cannot
+# take part.
 consumer="$work/consumer/consumer"
 new_prefix
-install_version 0.4.1
+install_version 0.9001.0
 cmake -S tests/consumer -B "$work/consumer" -G Ninja -DCMAKE_PREFIX_PATH="$prefix" \
-  -DPHM_SENSOR_IO_CONSUMER_PREFIX_PATH_ONLY=ON -DPHM_SENSOR_IO_CONSUMER_VERSION=0.4
+  -DPHM_SENSOR_IO_CONSUMER_PREFIX_PATH_ONLY=ON -DPHM_SENSOR_IO_CONSUMER_VERSION=0.9001
 cmake --build "$work/consumer"
 "$consumer" || fail "the program does not start with the version it was linked with"
 
 new_prefix
-install_version 0.5.0
+install_version 0.9002.0
 if "$consumer" > "$work/other-minor.log" 2>&1; then
-  fail "a program linked with 0.4.1 starts with only 0.5.0 installed"
+  fail "a program linked with 0.9001.0 starts with only 0.9002.0 installed"
 fi
 # The loader names the library it did not find.
-grep -E 'libphm_sensor_io\.(so\.0\.4|0\.4\.dylib)' "$work/other-minor.log" \
+grep -E 'libphm_sensor_io\.(so\.0\.9001|0\.9001\.dylib)' "$work/other-minor.log" \
   || { cat "$work/other-minor.log" >&2; fail "the program failed for another reason"; }
 
-install_version 0.4.2
-"$consumer" || fail "a program linked with 0.4.1 does not start with 0.4.2 and 0.5.0 installed"
+install_version 0.9001.1
+"$consumer" || fail "a program linked with 0.9001.0 does not start with 0.9001.1 and 0.9002.0 installed"
 echo "check_shared_library: the loader accepts only the minor version the program was linked with"
