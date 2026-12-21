@@ -29,9 +29,20 @@ target_link_libraries(phm_sensor_io
   PRIVATE
     PkgConfig::PHM_SENSOR_IO_LIBMODBUS
     "$<BUILD_INTERFACE:nlohmann_json::nlohmann_json>")
+# Before 1.0 a minor release may change the API and the ABI, so the SONAME names
+# <major>.<minor> and find_package() accepts only the same minor version; from
+# 1.0 on both go by the major version. A patch release keeps the ABI either way
+# (docs/development.md, Versions and compatibility).
+if(PROJECT_VERSION_MAJOR EQUAL 0)
+  set(PHM_SENSOR_IO_SOVERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
+  set(PHM_SENSOR_IO_COMPATIBILITY SameMinorVersion)
+else()
+  set(PHM_SENSOR_IO_SOVERSION "${PROJECT_VERSION_MAJOR}")
+  set(PHM_SENSOR_IO_COMPATIBILITY SameMajorVersion)
+endif()
 set_target_properties(phm_sensor_io PROPERTIES
   VERSION "${PROJECT_VERSION}"
-  SOVERSION "${PROJECT_VERSION_MAJOR}")
+  SOVERSION "${PHM_SENSOR_IO_SOVERSION}")
 phm_sensor_io_set_warnings(phm_sensor_io)
 
 # Installation. `cmake --install <build dir> --prefix <dir>` puts the public
@@ -56,11 +67,10 @@ configure_package_config_file(
   "${PROJECT_SOURCE_DIR}/cmake/phm_sensor_ioConfig.cmake.in"
   "${PROJECT_BINARY_DIR}/phm_sensor_ioConfig.cmake"
   INSTALL_DESTINATION "${PHM_SENSOR_IO_CMAKE_DIR}")
-# SameMajorVersion: a consumer asking for 0.x accepts any installed 0.y; one
-# asking for another major version is refused at find_package().
+# The version file follows the same rule as the SONAME above.
 write_basic_package_version_file(
   "${PROJECT_BINARY_DIR}/phm_sensor_ioConfigVersion.cmake"
-  COMPATIBILITY SameMajorVersion)
+  COMPATIBILITY "${PHM_SENSOR_IO_COMPATIBILITY}")
 install(FILES
   "${PROJECT_BINARY_DIR}/phm_sensor_ioConfig.cmake"
   "${PROJECT_BINARY_DIR}/phm_sensor_ioConfigVersion.cmake"
