@@ -124,7 +124,8 @@ Configuration validation rejects `/dev/ttyUSB<n>` and `/dev/ttyACM<n>` after
 lexical normalization because these numbers depend on enumeration order. It
 also rejects duplicate `device` text. Both errors point to the offending
 `/ports/<i>/device` entry. `SensorBus::create` resolves each path without opening
-it and rejects canonical duplicates at the later port's `device` entry.
+it and rejects paths to the same device node, including hard links, at the
+later port's `device` entry.
 
 `resolve_ports(config)` reports the logical name, configured path and optional
 canonical node for every port in configuration order without opening devices.
@@ -166,7 +167,7 @@ Every call uses the same per-port lock, open step, timeout and retry rules
 as `read()`. The probe issues a fresh transaction and leaves per-point
 reading state untouched.
 
-## Readings and quality
+### Readings and quality
 
 `read()` sends one request per point and returns a `PointReading`: one `quality` for the whole read, the exact `fault` behind it, the `exception_code` of an exception response, the number of request frames sent (`attempts`), and one `ValueReading` per configured value, in configuration order. A failed read is still a result; it is never dropped or filled in from an earlier read.
 
@@ -202,8 +203,8 @@ From a fresh clone to a passing build, passing tests and a local run. Every make
 | CMake | 3.28 or later; CI installs a pinned release | `CMakeLists.txt` (minimum); `scripts/tool-pins.extra` (CI) | `make build` |
 | Ninja | CI installs a pinned release | `scripts/tool-pins.extra` | `make build` |
 | libmodbus (shared library) and pkg-config | The distribution's; CI installs Ubuntu's `libmodbus-dev` | `Makefile` (`CI_SYSTEM_PACKAGES`) | `make build` |
-| nlohmann/json | Pinned; the first configure downloads it unless that version is installed | `cmake/Dependencies.cmake` | `make build` |
-| GoogleTest | Pinned; the first configure downloads it | `cmake/Dependencies.cmake` | `make test` |
+| nlohmann/json | Pinned; the first configure downloads it unless that version is installed | `scripts/tool-pins.extra` (read by `cmake/Dependencies.cmake`) | `make build` |
+| GoogleTest | Pinned; the first configure downloads it | `scripts/tool-pins.extra` (read by `cmake/Dependencies.cmake`) | `make test` |
 | clang-format, clang-tidy | CI uses the runner image's; `clang-format-22` and `clang-tidy-22` are preferred when present | The CI runner image; `Makefile` (`CLANG_FORMAT`, `CLANG_TIDY`) | `make lint` |
 | markdownlint-cli2, yamllint, actionlint, gitleaks, lychee | Pinned | `scripts/install-ci-tools.sh` | `make lint` |
 | syft | Pinned | `scripts/tool-pins.extra` | `make lint` |
@@ -278,7 +279,7 @@ Runs every lint and both test builds, the same targets CI runs (`make ci-pr` is 
 
 More in [docs/development.md](docs/development.md#troubleshooting).
 
-There is no published package yet. Watch [releases](https://github.com/TzuH-Hsu/phm-sensor-io/releases) or the open issues for the first `v0.1.0`.
+Tagged versions are published on [GitHub Releases](https://github.com/TzuH-Hsu/phm-sensor-io/releases).
 
 ## Contributing
 
