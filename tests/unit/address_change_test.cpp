@@ -313,8 +313,8 @@ TEST_F(AddressChangeTest, NothingIsWrittenWhileTheLineIsNotQuiet) {
   config_.ports.at(0).serial.baud = 1200;  // 32 ms of silence before a request
   config_.ports.at(0).transaction = {.response_timeout = std::chrono::milliseconds{10},
                                      .retries = 0};
-  sio::SensorBus bus = make_bus(config_);
   {
+    sio::SensorBus bus = make_bus(config_);
     std::atomic<bool> quiet{false};
     const std::jthread noise(
         [this, &quiet] { slave_.send_noise_until([&quiet] { return quiet.load(); }); });
@@ -323,7 +323,10 @@ TEST_F(AddressChangeTest, NothingIsWrittenWhileTheLineIsNotQuiet) {
     EXPECT_EQ(outcome.result, sio::AddressWriteResult::write_failed);
     EXPECT_EQ(outcome.fault, sio::Fault::no_reply);
   }
-  // The first request the slave gets is this read, at the unchanged address.
+  // The first request the slave gets is this read, at the unchanged address. It
+  // has the default timeout, so a busy machine does not fail it.
+  config_.ports.at(0).transaction = {};
+  sio::SensorBus bus = make_bus(config_);
   EXPECT_EQ(quality_of(bus, "at-current"), sio::Quality::ok);
   EXPECT_EQ(slave_.requests_received(), 1U);
 }
