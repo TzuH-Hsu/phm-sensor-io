@@ -124,8 +124,9 @@ Configuration validation rejects `/dev/ttyUSB<n>` and `/dev/ttyACM<n>` after
 lexical normalization because these numbers depend on enumeration order. It
 also rejects duplicate `device` text. Both errors point to the offending
 `/ports/<i>/device` entry. `SensorBus::create` resolves each path without opening
-it and rejects paths to the same device node, including hard links, at the
-later port's `device` entry.
+it and rejects paths to the same device node at the later port's `device`
+entry. Hard links, and separate nodes with the same device number, count as the
+same node.
 
 `resolve_ports(config)` reports the logical name, configured path and optional
 canonical node for every port in configuration order without opening devices.

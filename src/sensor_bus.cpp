@@ -70,9 +70,9 @@ struct SensorBus::Impl {
   };
 
   // Opens the node the port's link points at now. Called with the port mutex
-  // held. The node is reserved first, so no other port can open it through
-  // another path. The node mutex covers only the set of reserved nodes, never a
-  // filesystem or device call: a device that is slow to open or close delays no
+  // held. Its line is reserved first, so no other port can open the same line
+  // through another path. The line mutex covers only the set of reserved lines,
+  // never a filesystem or device call: a device that is slow to open or close delays no
   // other port.
   bool open_port(Port& port) {
     const auto path = detail::resolve_device(port.config);
@@ -81,13 +81,13 @@ struct SensorBus::Impl {
       return false;
     }
     {
-      const std::scoped_lock lock(open_nodes_mutex);
-      if (!open_nodes.insert(*node).second) {
+      const std::scoped_lock lock(open_lines_mutex);
+      if (!open_lines.insert(node->line()).second) {
         return false;
       }
     }
     if (!port.line.open(*node)) {
-      release_node(*node);
+      release_line(node->line());
       return false;
     }
     port.node = node;
@@ -96,14 +96,14 @@ struct SensorBus::Impl {
 
   void close_port(Port& port) {
     assert(port.node);
-    port.line.close();  // the node stays reserved until the device is closed
-    release_node(*port.node);
+    port.line.close();  // the line stays reserved until the device is closed
+    release_line(port.node->line());
     port.node.reset();
   }
 
-  void release_node(const detail::DeviceIdentity& node) {
-    const std::scoped_lock lock(open_nodes_mutex);
-    open_nodes.erase(node);
+  void release_line(const detail::LineIdentity& line) {
+    const std::scoped_lock lock(open_lines_mutex);
+    open_lines.erase(line);
   }
 
   // One read transaction with the port's retries, under the port's lock, opening
@@ -123,8 +123,8 @@ struct SensorBus::Impl {
   }
 
   BusConfig config;
-  std::mutex open_nodes_mutex;
-  std::set<detail::DeviceIdentity> open_nodes;
+  std::mutex open_lines_mutex;
+  std::set<detail::LineIdentity> open_lines;
   std::vector<std::unique_ptr<Port>> ports;
   std::map<std::string, PointEntry, std::less<>> points;
 };
@@ -138,13 +138,13 @@ Result<SensorBus, ConfigError> SensorBus::create(BusConfig config) {
   if (std::optional<ConfigError> error = validate(config)) {
     return Unexpected<ConfigError>{std::move(*error)};
   }
-  std::map<detail::DeviceIdentity, std::size_t> resolved_nodes;
+  std::map<detail::LineIdentity, std::size_t> resolved_lines;
   std::size_t index = 0;
   for (const PortConfig& port : config.ports) {
     const auto path = detail::resolve_device(port);
     const auto node = path ? detail::device_identity(*path) : std::nullopt;
     if (node) {
-      const auto [first, inserted] = resolved_nodes.emplace(*node, index);
+      const auto [first, inserted] = resolved_lines.emplace(node->line(), index);
       if (!inserted) {
         return Unexpected<ConfigError>{ConfigError{
             .pointer = "/ports/" + std::to_string(index) + "/device",

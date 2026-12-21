@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "port_resolution.hpp"
+
 #include <gtest/gtest.h>
+#include <sys/stat.h>
 
 #include <filesystem>
 #include <fstream>
@@ -28,7 +31,31 @@ std::string connector_at(const std::optional<std::filesystem::path>& node) {
   return connector;
 }
 
+struct stat node_status(mode_t type, dev_t filesystem, ino_t inode, dev_t device_number) {
+  struct stat status{};
+  status.st_mode = type;
+  status.st_dev = filesystem;
+  status.st_ino = inode;
+  status.st_rdev = device_number;
+  return status;
+}
+
 }  // namespace
+
+TEST(DeviceIdentity, SeparateNodesWithOneDeviceNumberLeadToOneLine) {
+  const sio::detail::DeviceIdentity first(node_status(S_IFCHR, 1, 10, 100));
+  const sio::detail::DeviceIdentity second(node_status(S_IFCHR, 1, 11, 100));
+  const sio::detail::DeviceIdentity other_line(node_status(S_IFCHR, 1, 12, 101));
+  EXPECT_NE(first, second);  // a node made again is not the one that was resolved
+  EXPECT_EQ(first.line(), second.line());
+  EXPECT_NE(first.line(), other_line.line());
+}
+
+TEST(DeviceIdentity, OtherNodesAreTheirOwnLine) {
+  const sio::detail::DeviceIdentity first(node_status(S_IFREG, 1, 10, 0));
+  const sio::detail::DeviceIdentity second(node_status(S_IFREG, 1, 11, 0));
+  EXPECT_NE(first.line(), second.line());
+}
 
 TEST(PortResolution, StableLinksFollowTheirConnectorsAfterEnumerationChanges) {
   FakeDeviceTree tree(fixture_path("port_resolution/tree.json"));
