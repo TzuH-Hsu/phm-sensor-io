@@ -12,7 +12,7 @@ of `make verify`).
 | `make build` | Builds the library and the unit tests in `build/dev` |
 | `make test` | Runs the unit tests on the plain build and on the AddressSanitizer + UndefinedBehaviorSanitizer build (`build/asan-ubsan`) |
 | `make test-one TEST=<regex>` | Runs only the unit tests whose `<Suite>.<Test>` name matches the regular expression (`ctest -R`) on the `dev` build |
-| `make test-install` | Installs `build/dev` into a prefix under `build/`, builds the consumer project `tests/consumer` against it with `find_package()` and runs it, and checks that `find_package()` fails without `CMAKE_PREFIX_PATH` and for another major version; CI runs it after `make verify` |
+| `make test-install` | Installs `build/dev` into a prefix under `build/`, builds the consumer project `tests/consumer` against it with `find_package()` and runs it, and checks that `find_package()` fails without `CMAKE_PREFIX_PATH` and for a version that is not compatible; then builds the shared library and checks its SONAME and which versions a linked program starts with; CI runs it after `make verify` |
 | `make verify` | Runs every lint and every test; the check to pass before opening a pull request |
 | `make clean` | Removes `build/` and nothing else |
 
@@ -24,9 +24,39 @@ of `make verify`).
 CMake package into `<dir>`; another CMake project then calls
 `find_package(phm_sensor_io CONFIG REQUIRED)` with `<dir>` on
 `CMAKE_PREFIX_PATH` and links `phm_sensor_io::phm_sensor_io`, as
-[`tests/consumer/`](../tests/consumer/CMakeLists.txt) does. The package version
-follows the release, and `find_package()` accepts it only for a request with
-the same major version.
+[`tests/consumer/`](../tests/consumer/CMakeLists.txt) does. The library is
+static unless it is configured with `-DBUILD_SHARED_LIBS=ON`.
+
+### Versions and compatibility
+
+The API and the ABI are not stable before 1.0: a 0.x minor release may change
+both, for example by adding a member to a public struct.
+
+| | 0.x | 1.0 and later |
+| --- | --- | --- |
+| SONAME of the shared library | `libphm_sensor_io.so.<major>.<minor>` | `libphm_sensor_io.so.<major>` |
+| `find_package(phm_sensor_io <version>)` accepts | the same minor version, at or above the requested patch | the same major version, at or above the requested minor and patch |
+| A patch release | keeps the API and the ABI | keeps the API and the ABI |
+| A release that breaks the API or the ABI | is a new minor version | is a new major version |
+
+- A program linked with the shared library of one 0.x minor version does not
+  start when only another minor version is installed: the dynamic loader names
+  the missing `libphm_sensor_io.so.0.<minor>`. Rebuild it against the new
+  version. The shared libraries of several minor versions can be installed side
+  by side.
+- A patch release can replace the installed one without a rebuild.
+- Name the minor version in `find_package()`, for example
+  `find_package(phm_sensor_io 0.3 CONFIG REQUIRED)`. While the major version is
+  0, `find_package(phm_sensor_io 0 CONFIG REQUIRED)` asks for 0.0 and every
+  other minor version refuses it; a request without a version accepts any.
+- A static build has the same `find_package()` rule. It has no SONAME, and
+  nothing checks its version at run time.
+- A change that breaks the ABI is never released as a patch: its commit type is
+  `feat`, or carries `!`, and not `fix` alone. Review checks this (AGENTS.md,
+  Code Review Rules).
+
+Both the SONAME and the `find_package()` rule follow from the version in
+`project()` in `CMakeLists.txt`, so a release needs no extra step.
 
 ## Tools
 
