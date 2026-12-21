@@ -49,6 +49,7 @@ copied from it.
 | .github/PROJECT_FIELDS.md — Area row | Points at this repo's own `.github/labels.yml` domains |
 | docs/adr/README.md — index | Lists only the ADRs this repository has (0001–0003, 0007, 0008) |
 | docs/adr/ADR-0008 — Date/Issue | Ported issue number, not the upstream one |
+| scripts/dependabot-policy.extra.json | This repository's Dependabot hold rules |
 
 ## Template files not taken
 
@@ -114,6 +115,7 @@ copied from it.
 | CONTRIBUTING.md tool-install table | Adds a libmodbus and pkg-config row | The C++ build needs them | #1 |
 | AGENTS.md (AI agent conventions, Provenance), skills/agent-workflow/SKILL.md (rule 5), skills/anti-patterns/SKILL.md (Agent over-trust row and paragraph), docs/adr/ADR-0007-retire-agent-labels.md (status line) | Provenance is the PR author account only; commits carry no `Co-Authored-By` or other attribution trailers; ADR-0007 is marked partially superseded | Commits and PR bodies carry no attribution | #82, #83 |
 | AGENTS.md (Code Review Rules) | Adds a "Code Review Rules" section before "Pointers": what a pull request review checks here (the linked issue and the documentation, public API, ABI and configuration format compatibility, data integrity and safety) and that formatting, naming, include order and anything `make lint` catches are out of scope | The template has no repository-specific review criteria; automated pull request review reads them from AGENTS.md | #84 |
+| .github/workflows/release-please.yml (header comment), docs/adr/ADR-0002-release-flow.md (2026-12 Addendum), skills/release-management/SKILL.md (rule 1.2, auto-merge pitfall), CONTRIBUTING.md (Releases), scripts/bootstrap.sh (phase 5 comment) | The release PR may also merge through auto-merge that the maintainer enables with their own account, after approving the current head's runs and the PR, pinned to that head; never from a workflow or with a token | Runs on the bot-opened release PR wait for approval on every new head, so the human gate holds without a ruleset bypass | #101 |
 
 ## Local additions in template directories
 
@@ -125,7 +127,7 @@ copied from it.
 | scripts/test_check_licenses.py | Unit tests for check-licenses.py, run by `make check` | 9d49270 (#39) |
 | Makefile: `lint-licenses` target | Runs syft + check-licenses.py against the repository and each image in `SBOM_IMAGES` | fcd885a (#23) |
 | Makefile: `sbom` target | Writes an SPDX SBOM and a readable third-party licence list to `dist/`, for the repository and each image in `SBOM_IMAGES` | 73653b8 (#41) |
-| scripts/tool-pins.extra | Pins for CI tools this repository adds (syft, cmake, ninja), read by `make check-tool-versions` | #52, #68 |
+| scripts/tool-pins.extra | Pins for CI tools this repository adds (syft, cmake, ninja), and the versions and archive digests of the FetchContent libraries (nlohmann/json, GoogleTest) that `cmake/Dependencies.cmake` reads; all read by `make check-tool-versions` | #52, #68, #97 |
 | scripts/install-extra-tools.sh | Installs the tools pinned in `scripts/tool-pins.extra`, checksum verified; called by `make ci-tools` | #52, #68 |
 | CMakeLists.txt, CMakePresets.json, cmake/ | CMake project for the `phm_sensor_io` library (`dev`, `asan-ubsan` presets; libmodbus found with pkg-config, nlohmann/json and GoogleTest pinned in cmake/Dependencies.cmake; install rules and the package configuration template cmake/phm_sensor_ioConfig.cmake.in) | #68, #74, #1 |
 | .clang-format, .clang-tidy | C++ formatting and static-analysis configuration for `make lint-cpp` | #68 |
