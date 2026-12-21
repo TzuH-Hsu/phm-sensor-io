@@ -42,7 +42,7 @@ Where each version is set:
 | --- | --- |
 | markdownlint-cli2, yamllint, actionlint, gitleaks, lychee | `scripts/install-ci-tools.sh` (the template's installer, kept identical to upstream) |
 | syft, CMake, Ninja (with the SHA-256 of the Ninja archive) | `scripts/tool-pins.extra` |
-| nlohmann/json and GoogleTest (with the SHA-256 of each release archive) | `cmake/Dependencies.cmake` |
+| nlohmann/json and GoogleTest (with the SHA-256 of each release archive) | `scripts/tool-pins.extra`, read by `cmake/Dependencies.cmake` |
 | libmodbus, pkg-config | The distribution's packages; CI installs `CI_SYSTEM_PACKAGES` (`Makefile`) with apt-get |
 | Minimum CMake, C++ standard | `CMakeLists.txt`, `CMakePresets.json` |
 | Node.js | `.github/workflows/ci.yml` (`node-version`) |
@@ -69,7 +69,7 @@ apt-get, under the same `ALLOW_LOCAL_INSTALL=1` rule.
 | `include/phm/sensor_io/` | Public headers, included as `"phm/sensor_io/<name>.hpp"` |
 | `src/` | Library sources and private headers; CMake target `phm_sensor_io`, alias `phm_sensor_io::phm_sensor_io` |
 | `tests/unit/` | GoogleTest unit tests, one executable per test file |
-| `tests/support/` | Test support, not installed: the simulated Modbus RTU slave (a pseudo-terminal pair served by its own thread) and access to the fixtures |
+| `tests/support/` | Test support, not installed: the simulated Modbus RTU slave (a pseudo-terminal pair served by its own thread), the fake device tree (files and links in a temporary directory) and access to the fixtures |
 | `tests/fixtures/` | Configuration documents and Modbus RTU frames the tests read; every value in them is invented |
 | `tests/consumer/` | A separate CMake project that builds against the installed package (`make test-install`) |
 | `cmake/` | Warning flags, sanitizer flags, the dependencies (libmodbus through pkg-config, the pinned nlohmann/json and GoogleTest) and the template of the installed package configuration file |
