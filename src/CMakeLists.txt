@@ -7,6 +7,7 @@
 # are linked PRIVATE: no public header includes either, so a project that
 # links the library needs neither include path.
 add_library(phm_sensor_io
+  address_change.cpp
   config.cpp
   config_json.cpp
   decode.cpp

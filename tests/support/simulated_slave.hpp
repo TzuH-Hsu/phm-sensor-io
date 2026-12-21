@@ -12,8 +12,10 @@
 // requests addressed to its slave address from the registers set with
 // set_holding_registers() and set_input_registers(); a request for a register
 // that was never set gets exception 0x02 (illegal data address), another
-// function exception 0x01. A request with a bad CRC or for another slave
-// address gets no reply, as on a real bus. Every request frame is recorded.
+// function exception 0x01. With set_address_register() it also answers Write
+// Single Register (0x06) on that register, which changes its slave address. A
+// request with a bad CRC or for another slave address gets no reply, as on a
+// real bus. Every request frame is recorded.
 #pragma once
 
 #include <array>
@@ -50,6 +52,18 @@ class SimulatedSlave {
   void set_input_registers(std::uint16_t first, std::vector<std::uint16_t> words);
   void set_holding_registers(std::uint16_t first, std::vector<std::uint16_t> words);
 
+  // Function 0x06 on `address_register` changes this slave's address: at once,
+  // or only at power_cycle(). The reply to the write still comes from the old
+  // address. Until it is written, the register reads as the slave's address. A
+  // value outside 1-247 gets exception 0x03 (illegal data value), a write to
+  // another register exception 0x02.
+  enum class AddressApply : std::uint8_t { immediately, after_power_cycle };
+  void set_address_register(std::uint16_t address_register, AddressApply apply);
+  // Applies the address last written to the address register.
+  void power_cycle();
+  // The address register reads back as `value`, whatever was written.
+  void report_address_register_as(std::uint16_t value);
+
   // Faults for the next `count` requests addressed to this slave; after them
   // the slave answers normally. Several faults can apply to one reply.
   void stay_silent(std::size_t count);
@@ -85,7 +99,8 @@ class SimulatedSlave {
     std::size_t count = 0;
   };
 
-  // slave, function, first (2), count (2), CRC (2): every 0x03 and 0x04 request.
+  // slave, function, first (2), count or value (2), CRC (2): every 0x03, 0x04
+  // and 0x06 request.
   using Request = std::array<std::uint8_t, 8>;
 
   void serve();
@@ -94,14 +109,24 @@ class SimulatedSlave {
   std::vector<std::uint8_t> reply_to(const Request& request);
   std::vector<std::uint8_t> read_reply(std::uint8_t function, std::uint16_t first,
                                        std::uint16_t count) const;
+  // The reply to a 0x06 request, which is carried out.
+  std::vector<std::uint8_t> write_reply(std::uint16_t address, std::uint16_t value);
   void write_all(std::span<const std::uint8_t> bytes) const;
 
-  const std::uint8_t address_;
   int master_fd_ = -1;
   int slave_fd_ = -1;  // held open so the master side never sees a hang-up
   std::filesystem::path device_;
 
+  struct AddressRegister {
+    std::uint16_t address = 0;
+    AddressApply apply = AddressApply::immediately;
+    std::uint8_t written = 0;               // the slave address the register holds
+    std::optional<std::uint16_t> reported;  // what it reads as, when not `written`
+  };
+
   mutable std::mutex mutex_;
+  std::uint8_t address_;
+  std::optional<AddressRegister> address_register_;
   std::map<std::uint16_t, std::uint16_t> holding_;
   std::map<std::uint16_t, std::uint16_t> input_;
   std::size_t silent_ = 0;

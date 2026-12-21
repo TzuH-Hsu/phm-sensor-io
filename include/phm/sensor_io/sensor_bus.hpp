@@ -7,6 +7,7 @@
 #include <memory>
 #include <string_view>
 
+#include "phm/sensor_io/address_change.hpp"
 #include "phm/sensor_io/config.hpp"
 #include "phm/sensor_io/reading.hpp"
 #include "phm/sensor_io/result.hpp"
@@ -26,9 +27,10 @@ enum class ReadError : std::uint8_t { unknown_point };
 // library holds one lock per port, so reads of points on the same port run one
 // after another and a serial line never has more than one request outstanding;
 // reads of points on different ports run in parallel. config() is safe from any
-// thread. create, move, move-assignment and the destructor must not overlap
-// with any other call on the same object; the destructor does not wait for a
-// read() in progress.
+// thread. write_address() may be called from any thread too and takes the same
+// lock. create, move, move-assignment and the destructor must not overlap with
+// any other call on the same object; the destructor does not wait for a call in
+// progress.
 //
 // Errors: the library throws nothing but std::bad_alloc. Using a moved-from
 // SensorBus is undefined behaviour.
@@ -58,6 +60,21 @@ class SensorBus {
   // with its quality and fault, never a ReadError; an unknown point name is
   // ReadError::unknown_point and sends nothing.
   [[nodiscard]] Result<PointReading, ReadError> read(std::string_view point);
+
+  // Writes change.new_address into change.address_register of the device at
+  // change.current_address on change.port, then reads that register at the new
+  // address. Holds the port's lock for both transactions, so no other request
+  // is sent on the line between them.
+  // The write (function 0x06) is sent once and never retried: when its reply is
+  // lost the device may already have the new address, and a second write at the
+  // old one would hide that. The read-back (function 0x03) follows only a valid
+  // reply to the write and uses the port's retries; both use its response
+  // timeout. A bus failure is an AddressWriteOutcome, never an
+  // AddressChangeError; an AddressChangeError means nothing was sent.
+  // config() is not changed: to read the device at its new address, create a
+  // new SensorBus from a configuration that names it.
+  [[nodiscard]] Result<AddressWriteOutcome, AddressChangeError> write_address(
+      const AddressChange& change);
 
   // The configuration as validated, with every default filled in.
   [[nodiscard]] const BusConfig& config() const noexcept;

@@ -34,7 +34,7 @@ Three ideas carry the whole library:
 | Bus transport and framing | Storage, uplink, inference |
 | Point/register mapping from configuration | Anything specific to one deployment or site |
 | Polling schedule, retry, timeout | Alerting and notification |
-| Value decoding, scaling, unit handling | Device provisioning |
+| Value decoding, scaling, unit handling | Device provisioning: the library [writes the address register](#writing-a-device-address) but runs no provisioning workflow |
 | Quality signalling | |
 
 ## Usage
@@ -129,6 +129,31 @@ A configuration error is the first error found, as `ConfigError{pointer, message
 - **Retries.** `no_reply`, `crc_mismatch` and `malformed_reply` are retried; `exception_response` and `io_error` are not. One `read()` sends at most `1 + retries` request frames and reports the last attempt, so it takes at most about `(1 + retries) × response_timeout` plus the frame times and silences. libmodbus's own error recovery is off.
 - **Ports.** A port is opened on the first `read()` of one of its points and stays open. After `io_error` it is closed and opened again on its next `read()`; other ports are unaffected.
 - **Threads.** `read()` may be called from several threads at once. The library holds one lock per port, so reads on one port run one after another and a serial line never has more than one request outstanding; reads on different ports run in parallel. `create`, move and destruction must not overlap with other calls on the same object.
+
+### Writing a device address
+
+Many Modbus RTU devices keep their slave address in a writable holding register. `write_address()` writes a new address there and reads the register back at the new address:
+
+```cpp
+sio::AddressChange change;  // every field comes from the caller's configuration
+change.port = "line-a";
+change.current_address = 10;
+change.address_register = 256;  // zero-based, as sent on the wire
+change.new_address = 20;
+auto outcome = bus->write_address(change);  // Result<AddressWriteOutcome, AddressChangeError>
+```
+
+| `result` | When | `fault` |
+| --- | --- | --- |
+| `confirmed` | The read-back at the new address returned the new address | `none` |
+| `write_failed` | The write got an exception response, no reply, or no valid one | the write's fault, with `exception_code` for an exception response |
+| `read_back_mismatch` | The device answered at the new address with another value (`read_back`) or an exception response | `none`, or `exception_response` with `exception_code` |
+| `no_response_at_new_address` | The write succeeded but nothing valid answered at the new address, for example a device that applies the address only after a power cycle | the read-back's fault |
+
+- **Requests.** Write Single Register (0x06) at the current address is sent once, whatever the port's `retries`: a write whose reply was lost may already have changed the address, so after `write_failed` with any fault but `exception_response` the device may answer at either address. Only a valid reply is followed by Read Holding Registers (0x03) at the new address, with the port's `retries`. Both use its `response_timeout`.
+- **Errors.** A port name that is not configured, or an address outside 1–247 (0 is broadcast), is an `AddressChangeError` and sends nothing.
+- **Threads.** The call may come from any thread and holds the port's lock from the write to the end of the read-back, so no other request is sent on that line in between.
+- **Afterwards.** The configuration of the `SensorBus` is not changed. The caller updates its own configuration and creates a new `SensorBus` to read the device at its new address. When to readdress a device, and how that fits a commissioning or maintenance procedure, is the caller's decision.
 
 ## Getting started
 

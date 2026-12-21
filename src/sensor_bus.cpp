@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "phm/sensor_io/sensor_bus.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -8,12 +9,14 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "address_change.hpp"
 #include "decode.hpp"
 #include "modbus_rtu_port.hpp"
 
@@ -54,8 +57,16 @@ struct SensorBus::Impl {
     std::uint16_t count = 0;
   };
 
+  // The port called `name`, or null when none is.
+  [[nodiscard]] Port* find_port(std::string_view name) const {
+    const auto found = std::ranges::find(config.ports, name, &PortConfig::name);
+    return found == config.ports.end()
+               ? nullptr
+               : ports.at(static_cast<std::size_t>(found - config.ports.begin())).get();
+  }
+
   BusConfig config;
-  std::vector<std::unique_ptr<Port>> ports;
+  std::vector<std::unique_ptr<Port>> ports;  // in the order of config.ports
   std::map<std::string, PointEntry, std::less<>> points;
 };
 
@@ -129,6 +140,20 @@ Result<PointReading, ReadError> SensorBus::read(std::string_view point) {
     reading.values.push_back(std::move(value_reading));
   }
   return reading;
+}
+
+Result<AddressWriteOutcome, AddressChangeError> SensorBus::write_address(
+    const AddressChange& change) {
+  assert(impl_ != nullptr && "write_address() on a moved-from SensorBus");
+  Impl::Port* const port = impl_->find_port(change.port);
+  if (port == nullptr) {
+    return Unexpected<AddressChangeError>{AddressChangeError::unknown_port};
+  }
+  if (const std::optional<AddressChangeError> error = detail::check_addresses(change)) {
+    return Unexpected<AddressChangeError>{*error};
+  }
+  const std::scoped_lock lock(port->mutex);  // for the write and the read-back
+  return detail::write_address(*port->line, change);
 }
 
 const BusConfig& SensorBus::config() const noexcept {
