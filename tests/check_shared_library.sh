@@ -84,24 +84,25 @@ fi
 # The program finds the library through the run path its build recorded, which
 # is $prefix/lib. The loader would then also search the system's directories, so
 # the versions are ones no release has: a copy installed on this machine cannot
-# take part.
+# take part. They stay below 256, the most a Mach-O file can hold for the minor
+# version.
 consumer="$work/consumer/consumer"
 new_prefix
-install_version 0.9001.0
+install_version 0.201.0
 cmake -S tests/consumer -B "$work/consumer" -G Ninja -DCMAKE_PREFIX_PATH="$prefix" \
-  -DPHM_SENSOR_IO_CONSUMER_PREFIX_PATH_ONLY=ON -DPHM_SENSOR_IO_CONSUMER_VERSION=0.9001
+  -DPHM_SENSOR_IO_CONSUMER_PREFIX_PATH_ONLY=ON -DPHM_SENSOR_IO_CONSUMER_VERSION=0.201
 cmake --build "$work/consumer"
 "$consumer" || fail "the program does not start with the version it was linked with"
 
 new_prefix
-install_version 0.9002.0
+install_version 0.202.0
 if "$consumer" > "$work/other-minor.log" 2>&1; then
-  fail "a program linked with 0.9001.0 starts with only 0.9002.0 installed"
+  fail "a program linked with 0.201.0 starts with only 0.202.0 installed"
 fi
 # The loader names the library it did not find.
-grep -E 'libphm_sensor_io\.(so\.0\.9001|0\.9001\.dylib)' "$work/other-minor.log" \
+grep -E 'libphm_sensor_io\.(so\.0\.201|0\.201\.dylib)' "$work/other-minor.log" \
   || { cat "$work/other-minor.log" >&2; fail "the program failed for another reason"; }
 
-install_version 0.9001.1
-"$consumer" || fail "a program linked with 0.9001.0 does not start with 0.9001.1 and 0.9002.0 installed"
+install_version 0.201.1
+"$consumer" || fail "a program linked with 0.201.0 does not start with 0.201.1 and 0.202.0 installed"
 echo "check_shared_library: the loader accepts only the minor version the program was linked with"
