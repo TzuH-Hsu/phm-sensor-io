@@ -136,6 +136,18 @@ WriteCount count_writes(const Frames& frames) {
   return count;
 }
 
+// Waits until `slave` has received a request after the first `count`: the
+// readers get their turn whatever the scheduler does.
+void wait_for_request_after(const SimulatedSlave& slave, std::size_t count) {
+  const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+  while (slave.requests_received() <= count) {
+    if (std::chrono::steady_clock::now() > give_up) {
+      throw std::runtime_error("no reader sent a request");
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds{100});
+  }
+}
+
 // Threads that read "at-current" again and again until they are destroyed.
 std::vector<std::jthread> keep_reading(sio::SensorBus& bus, std::size_t count,
                                        std::atomic<int>& failed_reads) {
@@ -361,6 +373,7 @@ TEST_F(AddressChangeTest, NoOtherRequestIsSentBetweenTheWriteAndTheReadBack) {
     const auto readers = keep_reading(bus, kReaders, failed_reads);
     // The address stays the same, so the readers are answered throughout.
     for (int i = 0; i < kWrites; ++i) {
+      wait_for_request_after(slave_, slave_.requests_received());
       const auto outcome = write_address(bus, change_of(kCurrent, kCurrent));
       confirmed += outcome.result == sio::AddressWriteResult::confirmed ? 1 : 0;
     }
@@ -369,7 +382,8 @@ TEST_F(AddressChangeTest, NoOtherRequestIsSentBetweenTheWriteAndTheReadBack) {
   EXPECT_EQ(failed_reads, 0);
 
   const Frames frames = slave_.request_frames();
-  EXPECT_GT(frames.size(), std::size_t{2} * kWrites);  // the readers did run
+  // A write and its read-back each time, and at least one read before each.
+  EXPECT_GE(frames.size(), std::size_t{3} * kWrites);
   const WriteCount writes = count_writes(frames);
   EXPECT_EQ(writes.total, kWrites);
   EXPECT_EQ(writes.followed_by_read_back, kWrites);

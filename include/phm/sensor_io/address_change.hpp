@@ -13,7 +13,8 @@
 namespace phm::sensor_io {
 
 // The inputs of one address write. The caller fills every field from its own
-// configuration; the library holds no address or register number.
+// configuration; the library holds no address or register number. A wider integer
+// is checked before it is assigned: 257 would become address 1.
 struct AddressChange {
   std::string port;                    // a PortConfig::name
   std::uint8_t current_address = 0;    // 1-247
