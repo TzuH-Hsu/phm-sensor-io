@@ -63,8 +63,10 @@ class SensorBus {
 
   // Writes change.new_address into change.address_register of the device at
   // change.current_address on change.port, then reads that register at the new
-  // address. Holds the port's lock for both transactions, so no other request
-  // is sent on the line between them.
+  // address. Holds the port's lock for both transactions, so this bus sends no
+  // other request through that port between them.
+  // The caller makes sure that no other device on the line has the new address:
+  // such a device would answer the read-back, and could make it look confirmed.
   // The write (function 0x06) is sent once and never retried: when its reply is
   // lost the device may already have the new address, and a second write at the
   // old one would hide that. The read-back (function 0x03) follows only a valid

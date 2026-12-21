@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <stop_token>
@@ -162,12 +163,14 @@ class AddressChangeTest : public ::testing::Test {
   // Runs `action` once, after the slave has carried out the first request and
   // before it sends the reply.
   void before_the_read_back(std::function<void()> action) {
-    slave_.hold_replies_until([action = std::move(action)]() mutable {
-      if (const auto run = std::exchange(action, nullptr)) {
-        run();
-      }
-      return true;
-    });
+    // The slave calls a copy of this for every reply, so the copies share `done`.
+    slave_.hold_replies_until(
+        [action = std::move(action), done = std::make_shared<std::atomic<bool>>(false)] {
+          if (!done->exchange(true)) {
+            action();
+          }
+          return true;
+        });
   }
 
   // NOLINTBEGIN(*-non-private-member-variables-in-classes)
@@ -333,6 +336,8 @@ TEST_F(AddressChangeTest, InvalidRepliesToTheReadBackAreNoResponse) {
   EXPECT_EQ(outcome.fault, sio::Fault::crc_mismatch);
   EXPECT_EQ(outcome.read_back, std::nullopt);
   EXPECT_EQ(slave_.requests_received(), 3U);
+  // The device did change its address; only the two replies were damaged.
+  EXPECT_EQ(quality_of(bus, "at-new"), sio::Quality::ok);
 }
 
 TEST_F(AddressChangeTest, DeviceThatCannotBeOpenedIsAFailedWrite) {

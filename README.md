@@ -152,7 +152,8 @@ auto outcome = bus->write_address(change);  // Result<AddressWriteOutcome, Addre
 
 - **Requests.** Write Single Register (0x06) at the current address is sent once, whatever the port's `retries`: a write whose reply was lost may already have changed the address, so after `write_failed` the device may answer at either address. An exception response usually means the write was refused, but some codes, such as 0x05 (acknowledge), say it is still being carried out. Only a valid reply is followed by Read Holding Registers (0x03) at the new address, with the port's `retries`. Both use its `response_timeout`. The adapter must not echo transmitted bytes back: the reply to 0x06 repeats the request, so an echo cannot be told apart from it.
 - **Errors.** A port name that is not configured, or an address outside 1–247 (0 is broadcast), is an `AddressChangeError` and sends nothing.
-- **Threads.** The call may come from any thread and holds the port's lock from the write to the end of the read-back, so no other request is sent on that line in between.
+- **Free address.** The caller makes sure that no other device on the line has the new address. Such a device would answer the read-back, and could make the change look confirmed.
+- **Threads.** The call may come from any thread and holds the port's lock from the write to the end of the read-back, so the same `SensorBus` sends no other request through that port in between. Give each serial line one port name and one `SensorBus`: another owner of the line does not take part in this lock.
 - **Afterwards.** The configuration of the `SensorBus` is not changed. The caller updates its own configuration and creates a new `SensorBus` to read the device at its new address. When to readdress a device, and how that fits a commissioning or maintenance procedure, is the caller's decision.
 
 ## Getting started
