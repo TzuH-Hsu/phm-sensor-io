@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -32,6 +33,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "port_resolution.hpp"
 
 namespace phm::sensor_io::detail {
 
@@ -186,9 +189,8 @@ Attempt transact(modbus_t* context, const Request& request) {
 }
 
 // A context for `config` with its device open, or empty when it cannot be opened.
-Context open_device(const PortConfig& config) {
-  const std::filesystem::path device = resolve_device(config);
-  Context context{modbus_new_rtu(device.c_str(), static_cast<int>(config.serial.baud),
+Context open_device(const PortConfig& config) noexcept {
+  Context context{modbus_new_rtu(config.device.c_str(), static_cast<int>(config.serial.baud),
                                  parity_letter(config.serial.parity), 8, config.serial.stop_bits)};
   if (!context) {
     return context;
@@ -209,8 +211,6 @@ Context open_device(const PortConfig& config) {
 }
 
 }  // namespace
-
-std::filesystem::path resolve_device(const PortConfig& port) { return port.device; }
 
 std::chrono::microseconds inter_frame_silence(std::uint32_t baud) noexcept {
   constexpr std::uint32_t kFixedAbove = 19200;
@@ -266,22 +266,14 @@ void prepare_line(modbus_t* context,
   modbus_flush(context);  // anything that arrived since the last check
 }
 
-// Sends `request` once and adds its outcome to `exchange`, opening the device
-// first if it is not open and closing it after io_error. `context` and
-// `last_exchange` are the port's state.
-void send_once(const PortConfig& config, const Request& request, Context& context,
+// Sends `request` once on the open `context` and adds its outcome to
+// `exchange`. `last_exchange` is the port's state.
+void send_once(const PortConfig& config, const Request& request, modbus_t* context,
                std::optional<std::chrono::steady_clock::time_point>& last_exchange,
                Exchange& exchange) {
-  if (!context) {
-    context = open_device(config);
-    if (!context) {
-      exchange.fault = Fault::io_error;
-      return;
-    }
-  }
-  prepare_line(context.get(), last_exchange, inter_frame_silence(config.serial.baud),
+  prepare_line(context, last_exchange, inter_frame_silence(config.serial.baud),
                std::chrono::steady_clock::now() + config.transaction.response_timeout);
-  Attempt attempt = transact(context.get(), request);
+  Attempt attempt = transact(context, request);
   if (attempt.sent) {
     ++exchange.attempts;
     last_exchange = std::chrono::steady_clock::now();
@@ -289,12 +281,6 @@ void send_once(const PortConfig& config, const Request& request, Context& contex
   exchange.fault = attempt.fault;
   exchange.exception_code = attempt.exception_code;
   exchange.words = std::move(attempt.words);
-  if (attempt.fault == Fault::io_error) {
-    // Whatever arrives while the device is closed is lost, so after the
-    // reopen prepare_line() watches the line for the full silence.
-    last_exchange.reset();
-    context.reset();  // opened again on the next call
-  }
 }
 
 }  // namespace
@@ -313,23 +299,50 @@ ModbusRtuPort::ModbusRtuPort(PortConfig config)
 
 ModbusRtuPort::~ModbusRtuPort() = default;
 
+bool ModbusRtuPort::open(const DeviceIdentity& expected) noexcept {
+  assert(!state_->context);
+  const auto& path = state_->config.device;
+  // Opening applies this port's serial settings, so a path that already leads
+  // to another device, perhaps one in use, is not opened at all.
+  if (device_identity(path) != expected) {
+    return false;
+  }
+  auto context = open_device(state_->config);
+  // The link may have moved, or an enumeration-order name been recycled, while
+  // the device was opened: confirm that both still are the reserved node.
+  if (!context || device_identity(modbus_get_socket(context.get())) != expected ||
+      device_identity(path) != expected) {
+    return false;
+  }
+  state_->context = std::move(context);
+  return true;
+}
+
+void ModbusRtuPort::close() noexcept {
+  // The next open watches the line for the full inter-frame silence.
+  state_->last_exchange.reset();
+  state_->context.reset();
+}
+
 Exchange ModbusRtuPort::read_registers(std::uint8_t slave, ReadFunction function,
                                        std::uint16_t first, std::uint16_t count) {
+  assert(state_->context);
   const Request request = make_request(slave, static_cast<std::uint8_t>(function), first, count);
   const unsigned max_attempts = 1U + state_->config.transaction.retries;
   Exchange exchange;
-  send_once(state_->config, request, state_->context, state_->last_exchange, exchange);
+  send_once(state_->config, request, state_->context.get(), state_->last_exchange, exchange);
   while (is_retried(exchange.fault) && exchange.attempts < max_attempts) {
-    send_once(state_->config, request, state_->context, state_->last_exchange, exchange);
+    send_once(state_->config, request, state_->context.get(), state_->last_exchange, exchange);
   }
   return exchange;
 }
 
 Exchange ModbusRtuPort::write_register(std::uint8_t slave, std::uint16_t register_address,
                                        std::uint16_t value) {
+  assert(state_->context);
   Exchange exchange;
   send_once(state_->config, make_request(slave, kWriteSingleRegister, register_address, value),
-            state_->context, state_->last_exchange, exchange);
+            state_->context.get(), state_->last_exchange, exchange);
   return exchange;
 }
 

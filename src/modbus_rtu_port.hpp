@@ -8,7 +8,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -17,6 +16,8 @@
 #include "phm/sensor_io/quality.hpp"
 
 namespace phm::sensor_io::detail {
+
+class DeviceIdentity;
 
 // The outcome of one read or write: the last attempt's fault and, for a read
 // when it is Fault::none, the registers read.
@@ -39,24 +40,28 @@ class ModbusRtuPort {
   ModbusRtuPort(ModbusRtuPort&&) = delete;
   ModbusRtuPort& operator=(ModbusRtuPort&&) = delete;
 
-  // Reads `count` registers from `first` of `slave` with `function`, opening
-  // the device first if it is not open. Before every request frame, the first
+  // Opens PortConfig::device. False, with nothing left open, when it cannot be
+  // opened or the path no longer leads to `expected`. The device must be closed.
+  [[nodiscard]] bool open(const DeviceIdentity& expected) noexcept;
+  // Closes the device if it is open.
+  void close() noexcept;
+
+  // Reads `count` registers from `first` of `slave` on an open device.
+  // Before every request frame, the first
   // and each retry, it waits until the line has been silent for the
   // inter-frame silence since the last frame sent or received, discarding the
   // receive buffer. no_reply, crc_mismatch and
   // malformed_reply are retried up to the port's retries; exception_response
-  // is not retried; io_error closes the device, which the next call opens
-  // again.
+  // and io_error are not retried. The caller closes the device on io_error.
   [[nodiscard]] Exchange read_registers(std::uint8_t slave, ReadFunction function,
                                         std::uint16_t first, std::uint16_t count);
 
   // Writes `value` into the holding register `register_address` of `slave`
-  // with Write Single Register (0x06), opening the device and waiting for the
-  // line as read_registers() does. Sends one request whatever the port's
-  // retries are: a write whose reply was lost may have been carried out. A
-  // valid reply repeats the request; anything else with a valid CRC, except an
-  // exception response, is malformed_reply. io_error closes the device, which
-  // the next call opens again.
+  // with Write Single Register (0x06) on an open device, waiting for the line
+  // as read_registers() does. Sends one request whatever the port's retries
+  // are: a write whose reply was lost may have been carried out. A valid reply
+  // repeats the request; anything else with a valid CRC, except an exception
+  // response, is malformed_reply. The caller closes the device on io_error.
   [[nodiscard]] Exchange write_register(std::uint8_t slave, std::uint16_t register_address,
                                         std::uint16_t value);
 
@@ -69,9 +74,5 @@ class ModbusRtuPort {
 // to whole microseconds, or 1.75 ms above 19200 baud. About 4.0 ms at 9600 baud
 // and 2.0 ms at 19200.
 [[nodiscard]] std::chrono::microseconds inter_frame_silence(std::uint32_t baud) noexcept;
-
-// The path to open for `port`. Stable port names (#55) plug in here; for now
-// it is PortConfig::device unchanged.
-[[nodiscard]] std::filesystem::path resolve_device(const PortConfig& port);
 
 }  // namespace phm::sensor_io::detail

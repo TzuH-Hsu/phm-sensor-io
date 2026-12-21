@@ -37,7 +37,7 @@ struct TransactionSettings {
 
 struct PortConfig {
   std::string name;              // ^[A-Za-z0-9_.-]{1,32}$, unique among ports
-  std::filesystem::path device;  // absolute path of the serial device, opened as given
+  std::filesystem::path device;  // absolute stable link or fixed node (README: Stable port names)
   SerialSettings serial;
   TransactionSettings transaction;
 };
@@ -106,6 +106,7 @@ struct ConfigError {
 [[nodiscard]] Result<BusConfig, ConfigError> load_config(const std::filesystem::path& file);
 
 // Check a BusConfig built in code against the same rules as parse_config().
+// Checks device path syntax and duplicate device text without filesystem I/O.
 // Empty when valid.
 [[nodiscard]] std::optional<ConfigError> validate(const BusConfig& config);
 

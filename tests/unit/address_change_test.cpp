@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -22,11 +23,13 @@
 #include <utility>
 #include <vector>
 
+#include "fake_device_tree.hpp"
 #include "fixtures.hpp"
 #include "phm/sensor_io/sensor_bus.hpp"
 #include "simulated_slave.hpp"
 
 namespace sio = phm::sensor_io;
+using phm::sensor_io::testing::FakeDeviceTree;
 using phm::sensor_io::testing::SimulatedSlave;
 using AddressApply = SimulatedSlave::AddressApply;
 using Frames = std::vector<std::vector<std::uint8_t>>;
@@ -36,6 +39,8 @@ namespace {
 constexpr std::uint8_t kCurrent = 10;
 constexpr std::uint8_t kNew = 20;
 constexpr std::uint16_t kAddressRegister = 256;
+constexpr auto kLinkA = "serial/by-path/platform-example-usb-0:1.1:1.0-port0";
+constexpr auto kLinkB = "serial/by-path/platform-example-usb-0:1.2:1.0-port0";
 
 std::vector<std::uint8_t> frame(std::string_view name) {
   return sio::testing::frame(name, "address_change/frames.json");
@@ -163,6 +168,20 @@ std::vector<std::jthread> keep_reading(sio::SensorBus& bus, std::size_t count,
     });
   }
   return readers;
+}
+
+// A slave at the current address whose address register takes effect at once.
+std::unique_ptr<SimulatedSlave> make_slave() {
+  auto slave = std::make_unique<SimulatedSlave>(kCurrent);
+  slave->set_address_register(kAddressRegister, AddressApply::immediately);
+  return slave;
+}
+
+void expect_io_error(const sio::AddressWriteOutcome& outcome, sio::AddressWriteResult result) {
+  EXPECT_EQ(outcome.result, result);
+  EXPECT_EQ(outcome.fault, sio::Fault::io_error);
+  EXPECT_EQ(outcome.exception_code, std::nullopt);
+  EXPECT_EQ(outcome.read_back, std::nullopt);
 }
 
 class AddressChangeTest : public ::testing::Test {
@@ -360,6 +379,67 @@ TEST_F(AddressChangeTest, DeviceThatCannotBeOpenedIsAFailedWrite) {
   EXPECT_EQ(outcome.result, sio::AddressWriteResult::write_failed);
   EXPECT_EQ(outcome.fault, sio::Fault::io_error);
   EXPECT_EQ(slave_.requests_received(), 0U);
+}
+
+TEST_F(AddressChangeTest, IoErrorOnTheWriteClosesThePortAndTheNextWriteFollowsTheLink) {
+  FakeDeviceTree tree(sio::testing::fixture_path("port_resolution/tree.json"));
+  auto original = make_slave();
+  tree.link(kLinkA, original->device());
+  config_.ports.at(0).device = tree.root() / kLinkA;
+  sio::SensorBus bus = make_bus(config_);
+  EXPECT_EQ(write_address(bus, change_of(kCurrent, kCurrent)).result,
+            sio::AddressWriteResult::confirmed);
+
+  tree.link(kLinkA, slave_.device());
+  original.reset();
+  expect_io_error(write_address(bus), sio::AddressWriteResult::write_failed);
+  EXPECT_EQ(slave_.requests_received(), 0U);
+
+  EXPECT_EQ(write_address(bus).result, sio::AddressWriteResult::confirmed);
+  EXPECT_EQ(slave_.request_frames(), (Frames{frame("write_10_to_20"), frame("read_back_at_20")}));
+}
+
+TEST_F(AddressChangeTest, IoErrorOnTheReadBackClosesThePortAndTheNextWriteFollowsTheLink) {
+  FakeDeviceTree tree(sio::testing::fixture_path("port_resolution/tree.json"));
+  auto original = make_slave();
+  // Answers the write, but not the read-back.
+  original->hold_replies_until([&slave = *original] {
+    slave.stay_silent(1);
+    return true;
+  });
+  tree.link(kLinkA, original->device());
+  config_.ports.at(0).device = tree.root() / kLinkA;
+  config_.ports.at(0).transaction.response_timeout = std::chrono::seconds{5};
+  sio::SensorBus bus = make_bus(config_);
+
+  auto disconnected = std::async(std::launch::async, [&bus] { return write_address(bus); });
+  wait_for_request_after(*original, 1);  // the read-back is now waiting for its reply
+  tree.link(kLinkA, slave_.device());
+  original.reset();
+  expect_io_error(disconnected.get(), sio::AddressWriteResult::no_response_at_new_address);
+
+  EXPECT_EQ(write_address(bus).result, sio::AddressWriteResult::confirmed);
+  EXPECT_EQ(slave_.requests_received(), 2U);
+}
+
+TEST_F(AddressChangeTest, LineOpenUnderAnotherPortIsNotWrittenTo) {
+  FakeDeviceTree tree(sio::testing::fixture_path("port_resolution/tree.json"));
+  config_.ports.push_back(config_.ports.at(0));
+  config_.ports.at(1).name = "line-b";
+  config_.ports.at(1).device = tree.root() / kLinkB;
+  sio::SensorBus bus = make_bus(config_);
+  EXPECT_EQ(quality_of(bus, "at-current"), sio::Quality::ok);
+
+  sio::AddressChange change = change_of(kCurrent, kNew);
+  change.port = "line-b";
+  tree.link(kLinkB, slave_.device());
+  expect_io_error(write_address(bus, change), sio::AddressWriteResult::write_failed);
+  EXPECT_EQ(slave_.requests_received(), 1U);
+
+  const auto other = make_slave();
+  tree.link(kLinkB, other->device());
+  EXPECT_EQ(write_address(bus, change).result, sio::AddressWriteResult::confirmed);
+  EXPECT_EQ(other->requests_received(), 2U);
 }
 
 TEST_F(AddressChangeTest, NoOtherRequestIsSentBetweenTheWriteAndTheReadBack) {

@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -19,6 +20,7 @@
 #include "address_change.hpp"
 #include "decode.hpp"
 #include "modbus_rtu_port.hpp"
+#include "port_resolution.hpp"
 
 namespace phm::sensor_io {
 
@@ -42,10 +44,21 @@ Quality quality_of(Fault fault) noexcept {
 }  // namespace
 
 struct SensorBus::Impl {
+ private:
+  friend class SensorBus;
+
   // One serial line and the lock that keeps one request outstanding on it.
   struct Port {
+    explicit Port(const PortConfig& settings) : config(settings), line(settings) {}
+
+   private:
+    friend struct Impl;
+    friend class SensorBus;
+
     std::mutex mutex;
-    std::unique_ptr<detail::ModbusRtuPort> line;
+    const PortConfig& config;
+    detail::ModbusRtuPort line;
+    std::optional<detail::DeviceIdentity> node;  // set only while the line is open
   };
 
   // Where a point is read from, worked out once in create(). The pointers stay
@@ -57,7 +70,46 @@ struct SensorBus::Impl {
     std::uint16_t count = 0;
   };
 
+  // Opens the node the port's link points at now. Called with the port mutex
+  // held. Its line is reserved first, so no other port can open the same line
+  // through another path. The line mutex covers only the set of reserved lines,
+  // never a filesystem or device call: a device that is slow to open or close delays no
+  // other port.
+  bool open_port(Port& port) {
+    const auto path = detail::resolve_device(port.config);
+    const auto node = path ? detail::device_identity(*path) : std::nullopt;
+    if (!node) {
+      return false;
+    }
+    {
+      const std::scoped_lock lock(open_lines_mutex);
+      if (!open_lines.insert(node->line()).second) {
+        return false;
+      }
+    }
+    if (!port.line.open(*node)) {
+      release_line(node->line());
+      return false;
+    }
+    port.node = node;
+    return true;
+  }
+
+  void close_port(Port& port) {
+    assert(port.node);
+    port.line.close();  // the line stays reserved until the device is closed
+    release_line(port.node->line());
+    port.node.reset();
+  }
+
+  void release_line(const detail::LineIdentity& line) {
+    const std::scoped_lock lock(open_lines_mutex);
+    open_lines.erase(line);
+  }
+
   BusConfig config;
+  std::mutex open_lines_mutex;
+  std::set<detail::LineIdentity> open_lines;
   std::vector<std::unique_ptr<Port>> ports;  // in the order of config.ports
   std::map<std::string, PointEntry, std::less<>> points;
 };
@@ -71,13 +123,30 @@ Result<SensorBus, ConfigError> SensorBus::create(BusConfig config) {
   if (std::optional<ConfigError> error = validate(config)) {
     return Unexpected<ConfigError>{std::move(*error)};
   }
+  std::map<detail::LineIdentity, std::size_t> resolved_lines;
+  std::size_t index = 0;
+  for (const PortConfig& port : config.ports) {
+    const auto path = detail::resolve_device(port);
+    const auto node = path ? detail::device_identity(*path) : std::nullopt;
+    if (node) {
+      const auto [first, inserted] = resolved_lines.emplace(node->line(), index);
+      if (!inserted) {
+        return Unexpected<ConfigError>{ConfigError{
+            .pointer = "/ports/" + std::to_string(index) + "/device",
+            .message = "resolves to the same device node as /ports/" +
+                       std::to_string(first->second) + "/device: " + path->string(),
+        }};
+      }
+    }
+    ++index;
+  }
+
   auto impl = std::make_unique<Impl>();
   impl->config = std::move(config);
 
   std::map<std::string_view, Impl::Port*> ports_by_name;
   for (const PortConfig& port : impl->config.ports) {
-    auto& added = impl->ports.emplace_back(std::make_unique<Impl::Port>());
-    added->line = std::make_unique<detail::ModbusRtuPort>(port);
+    const auto& added = impl->ports.emplace_back(std::make_unique<Impl::Port>(port));
     ports_by_name.emplace(port.name, added.get());
   }
   for (const PointConfig& point : impl->config.points) {
@@ -106,8 +175,15 @@ Result<PointReading, ReadError> SensorBus::read(std::string_view point) {
   detail::Exchange exchange;
   {
     const std::scoped_lock lock(port.mutex);
-    exchange =
-        port.line->read_registers(config.slave_address, config.function, entry.first, entry.count);
+    if (port.node || impl_->open_port(port)) {
+      exchange =
+          port.line.read_registers(config.slave_address, config.function, entry.first, entry.count);
+      if (exchange.fault == Fault::io_error) {
+        impl_->close_port(port);
+      }
+    } else {
+      exchange.fault = Fault::io_error;
+    }
   }
 
   PointReading reading;
@@ -147,7 +223,17 @@ Result<AddressWriteOutcome, AddressChangeError> SensorBus::write_address(
   }
   Impl::Port& port = *impl_->ports.at(static_cast<std::size_t>(found - configs.begin()));
   const std::scoped_lock lock(port.mutex);  // for the write and the read-back
-  return detail::write_address(*port.line, change);
+  if (!port.node && !impl_->open_port(port)) {
+    return AddressWriteOutcome{.result = AddressWriteResult::write_failed,
+                               .fault = Fault::io_error,
+                               .exception_code = {},
+                               .read_back = {}};
+  }
+  const AddressWriteOutcome outcome = detail::write_address(port.line, change);
+  if (outcome.fault == Fault::io_error) {  // of the write or of the read-back
+    impl_->close_port(port);
+  }
+  return outcome;
 }
 
 const BusConfig& SensorBus::config() const noexcept {
