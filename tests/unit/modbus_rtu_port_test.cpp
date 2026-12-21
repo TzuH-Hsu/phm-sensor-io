@@ -28,7 +28,8 @@ TEST(InterFrameSilence, IsFixedAbove19200Baud) {
   EXPECT_EQ(inter_frame_silence(115200), microseconds{1750});
 }
 
-// 2.5 character times for each byte, rounded up to whole microseconds, plus 100 ms.
+// Up to 19200 baud 2.5 character times for each byte, above it one character
+// time and 750 us, rounded up to whole microseconds, plus 100 ms.
 TEST(ReplyLimit, FollowsTheBaudRateAndTheReplyLength) {
   constexpr std::size_t kTwoRegisters = 9;
   constexpr std::size_t kLongest = 255;
@@ -38,7 +39,7 @@ TEST(ReplyLimit, FollowsTheBaudRateAndTheReplyLength) {
   EXPECT_EQ(reply_limit({.baud = 1200, .parity = Parity::even, .stop_bits = 1}, kLongest),
             microseconds{5'943'750});
   EXPECT_EQ(reply_limit({.baud = 115200, .parity = Parity::even, .stop_bits = 1}, kLongest),
-            microseconds{160'873});
+            microseconds{315'599});
 }
 
 TEST(ReplyLimit, CountsTheParityAndStopBits) {

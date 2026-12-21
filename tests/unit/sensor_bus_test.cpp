@@ -194,6 +194,19 @@ TEST_F(SensorBusTest, ReplyWithAnotherFunctionIsMalformed) {
   expect_all_empty(reading);
 }
 
+TEST_F(SensorBusTest, WholeReplyWithAFunctionOfAnotherLengthIsMalformed) {
+  config_.ports.at(0).transaction.retries = 0;
+  sio::SensorBus bus = make_bus(config_);
+  // Data bytes that give each reply the length its function code has: 8 and 10
+  // bytes for a write of registers and a masked write, and a byte count.
+  for (const auto& [function, data_bytes] :
+       std::vector<std::pair<std::uint8_t, std::uint8_t>>{{0x10, 3}, {0x16, 5}, {0x17, 4}}) {
+    slave_.reply_with_function(function, 1);
+    slave_.reply_with_byte_count(data_bytes, 1);
+    EXPECT_EQ(read_point(bus).fault, sio::Fault::malformed_reply) << int{function};
+  }
+}
+
 TEST_F(SensorBusTest, ReplyWithAWrongByteCountIsMalformed) {
   slave_.reply_with_byte_count(3, 2);
   sio::SensorBus bus = make_bus(config_);
@@ -477,7 +490,7 @@ TEST_F(SensorBusTest, ReplyThatPassesTheLimitIsATimeoutAlthoughEveryGapIsShort) 
   config_.points.at(0).values.at(1).register_address = 124;
   slave_.set_input_registers(0, std::vector<std::uint16_t>(125, 0x0002));
   sio::SensorBus bus = make_bus(config_);
-  // 255 bytes take 2.5 s; the limit is 161 ms.
+  // 255 bytes take 2.5 s; the limit is 316 ms.
   slave_.send_in_pieces(1, std::chrono::milliseconds{10}, 1);
 
   const sio::PointReading reading = read_point(bus);

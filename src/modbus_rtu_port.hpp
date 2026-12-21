@@ -79,11 +79,11 @@ class ModbusRtuPort {
 [[nodiscard]] std::chrono::microseconds inter_frame_silence(std::uint32_t baud) noexcept;
 
 // The longest time from the first byte of a reply of `length` bytes to its
-// last: 2.5 character times for each byte, which is every character followed by
-// the longest gap RTU allows inside a frame, rounded up to whole microseconds,
-// plus a margin of 100 ms for the adapter and the system. About 113 ms for two
-// registers at the default serial settings and 5.9 s for the longest reply (255
-// bytes) at 1200 baud.
+// last: every character followed by the longest gap RTU allows inside a frame
+// (1.5 characters, or 0.75 ms above 19200 baud), rounded up to whole
+// microseconds, plus a margin of 100 ms for the adapter and the system. About
+// 113 ms for two registers at the default serial settings and 5.9 s for the
+// longest reply (255 bytes) at 1200 baud.
 [[nodiscard]] std::chrono::microseconds reply_limit(const SerialSettings& serial,
                                                     std::size_t length) noexcept;
 

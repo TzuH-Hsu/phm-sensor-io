@@ -180,23 +180,35 @@ std::uint16_t crc16(std::span<const std::uint8_t> bytes) noexcept {
   return static_cast<std::uint16_t>(crc);
 }
 
-// The length of the frame that begins with `bytes`, as its function code and
-// byte count give it, or empty while its first 3 bytes are not all there.
+// The length of the frame that begins with `bytes`, or empty while its first 3
+// bytes are not all there. It knows every function code libmodbus does, not
+// only those this library requests, so that a whole reply with another function
+// code is told apart from a corrupted one.
 std::optional<std::size_t> frame_length(std::span<const std::uint8_t> bytes) noexcept {
-  constexpr std::uint8_t kLastReadFunction = 0x04;  // 0x01-0x04 carry a byte count
   if (bytes.size() < kReplyHeaderLength) {
     return std::nullopt;
   }
   std::array<std::uint8_t, kReplyHeaderLength> header{};
   std::ranges::copy(bytes.first(kReplyHeaderLength), header.begin());
   const auto [slave, function, third] = header;
-  if (function == kWriteSingleRegister) {
-    return kWriteReplyLength;
+  switch (function) {
+    case MODBUS_FC_READ_COILS:
+    case MODBUS_FC_READ_DISCRETE_INPUTS:
+    case MODBUS_FC_READ_HOLDING_REGISTERS:
+    case MODBUS_FC_READ_INPUT_REGISTERS:
+    case MODBUS_FC_REPORT_SLAVE_ID:
+    case MODBUS_FC_WRITE_AND_READ_REGISTERS:
+      return kReplyHeaderLength + third + kCrcLength;  // `third` is the byte count
+    case MODBUS_FC_WRITE_SINGLE_COIL:
+    case MODBUS_FC_WRITE_SINGLE_REGISTER:
+    case MODBUS_FC_WRITE_MULTIPLE_COILS:
+    case MODBUS_FC_WRITE_MULTIPLE_REGISTERS:
+      return kWriteReplyLength;
+    case MODBUS_FC_MASK_WRITE_REGISTER:
+      return kWriteReplyLength + 2;  // two masks instead of one value
+    default:
+      return kExceptionReplyLength;
   }
-  if (function >= 1 && function <= kLastReadFunction) {
-    return kReplyHeaderLength + third + kCrcLength;
-  }
-  return kExceptionReplyLength;
 }
 
 // How long the reply to one request may take.
@@ -328,15 +340,20 @@ std::chrono::microseconds reply_limit(const SerialSettings& serial, std::size_t 
   // over received bytes (USB serial adapters commonly hold them for up to
   // 16 ms), and a slave clock that runs slow.
   constexpr std::chrono::milliseconds kMargin{100};
+  // The longest gap RTU allows inside a frame, after each character.
+  constexpr std::uint32_t kFixedGapAbove = 19200;
+  constexpr std::uint64_t kFixedGapMicros = 750;
+  constexpr std::uint64_t kCharacterMicro = 1'000'000;
+  constexpr std::uint64_t kCharacterAndGapMicro = 2'500'000;  // and 1.5 characters
   // A start bit and 8 data bits, then the parity and stop bits.
   const std::uint64_t bits_per_character =
       9U + (serial.parity == Parity::none ? 0U : 1U) + serial.stop_bits;
-  // RTU allows a gap of up to 1.5 characters after each character, so a valid
-  // frame takes at most 2.5 character times for each byte.
-  constexpr std::uint64_t kCharacterTimesMicro = 2'500'000;
+  const std::uint64_t bits = length * bits_per_character;
   const std::uint64_t rate = std::max<std::uint32_t>(serial.baud, 1);
+  const bool fixed_gap = serial.baud > kFixedGapAbove;
+  const std::uint64_t bit_times = bits * (fixed_gap ? kCharacterMicro : kCharacterAndGapMicro);
   const std::uint64_t micros =
-      ((length * bits_per_character * kCharacterTimesMicro) + rate - 1) / rate;
+      ((bit_times + rate - 1) / rate) + (fixed_gap ? length * kFixedGapMicros : 0);
   return std::chrono::microseconds{static_cast<std::int64_t>(micros)} + kMargin;
 }
 
