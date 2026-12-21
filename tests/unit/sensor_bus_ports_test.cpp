@@ -4,9 +4,11 @@
 #include <atomic>
 #include <barrier>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -71,6 +73,44 @@ void expect_values(const sio::Result<sio::PointReading, sio::ReadError>& reading
   ASSERT_EQ(reading->values.size(), 2U);
   EXPECT_EQ(reading->values.at(0).value, a);
   EXPECT_EQ(reading->values.at(1).value, b);
+}
+
+struct OpenRace {
+  int ok = 0;
+  int refused = 0;  // io_error without a request
+  std::size_t requests = 0;
+};
+
+// Two ports whose links come to lead to one node after create() read at the
+// same time.
+OpenRace race_to_open_one_node() {
+  FakeDeviceTree tree(fixture_path("port_resolution/tree.json"));
+  SimulatedSlave slave(kSlave);
+  slave.set_input_registers(16, {0x00FA, 0xFF38});
+  sio::BusConfig config;
+  add_port(config, "1", tree.root() / kPathA);
+  add_port(config, "2", tree.root() / kPathB);
+  auto bus = sio::SensorBus::create(std::move(config));
+  if (!bus) {
+    throw std::runtime_error(bus.error().pointer + ": " + bus.error().message);
+  }
+  tree.link(kPathA, slave.device());
+  tree.link(kPathB, slave.device());
+
+  std::atomic<int> ok{0};
+  std::atomic<int> refused{0};
+  std::barrier start(2);
+  const auto read = [&](const char* point) {
+    start.arrive_and_wait();
+    const auto reading = bus->read(point);
+    ok += reading && reading->quality == sio::Quality::ok ? 1 : 0;
+    refused += reading && reading->fault == sio::Fault::io_error && reading->attempts == 0 ? 1 : 0;
+  };
+  std::jthread first(read, "point-1");
+  std::jthread second(read, "point-2");
+  first.join();
+  second.join();
+  return {.ok = ok, .refused = refused, .requests = slave.requests_received()};
 }
 
 }  // namespace
@@ -214,35 +254,9 @@ TEST(SensorBusPorts, RejectsRuntimeAliasesAndOpensTheCurrentNodeOnALaterRead) {
 TEST(SensorBusPorts, OnlyOneOfTwoPortsOpeningTheSameNodeAtOnceSucceeds) {
   constexpr int kRounds = 20;
   for (int round = 0; round < kRounds; ++round) {
-    FakeDeviceTree tree(fixture_path("port_resolution/tree.json"));
-    SimulatedSlave slave(kSlave);
-    slave.set_input_registers(16, {0x00FA, 0xFF38});
-    sio::BusConfig config;
-    add_port(config, "1", tree.root() / kPathA);
-    add_port(config, "2", tree.root() / kPathB);
-    auto bus = sio::SensorBus::create(config);
-    ASSERT_TRUE(bus);
-    tree.link(kPathA, slave.device());
-    tree.link(kPathB, slave.device());
-
-    std::atomic<int> ok{0};
-    std::atomic<int> refused{0};
-    std::barrier start(2);
-    const auto read = [&](const char* point) {
-      start.arrive_and_wait();
-      const auto reading = bus->read(point);
-      if (reading && reading->quality == sio::Quality::ok) {
-        ++ok;
-      } else if (reading && reading->fault == sio::Fault::io_error && reading->attempts == 0) {
-        ++refused;
-      }
-    };
-    {
-      const std::jthread first(read, "point-1");
-      const std::jthread second(read, "point-2");
-    }
-    EXPECT_EQ(ok, 1);
-    EXPECT_EQ(refused, 1);
-    EXPECT_EQ(slave.requests_received(), 1U);
+    const OpenRace race = race_to_open_one_node();
+    EXPECT_EQ(race.ok, 1) << "round " << round;
+    EXPECT_EQ(race.refused, 1) << "round " << round;
+    EXPECT_EQ(race.requests, 1U) << "round " << round;
   }
 }
