@@ -269,9 +269,14 @@ ModbusRtuPort::~ModbusRtuPort() = default;
 bool ModbusRtuPort::open(const DeviceIdentity& expected) noexcept {
   assert(!state_->context);
   const auto& path = state_->config.device;
+  // Opening applies this port's serial settings, so a path that already leads
+  // to another device, perhaps one in use, is not opened at all.
+  if (device_identity(path) != expected) {
+    return false;
+  }
   auto context = open_device(state_->config);
-  // An enumeration-order name may have been recycled since resolution. Open
-  // through the stable path and confirm it still names the reserved node.
+  // The link may have moved, or an enumeration-order name been recycled, while
+  // the device was opened: confirm that both still are the reserved node.
   if (!context || device_identity(modbus_get_socket(context.get())) != expected ||
       device_identity(path) != expected) {
     return false;
