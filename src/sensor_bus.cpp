@@ -57,14 +57,6 @@ struct SensorBus::Impl {
     std::uint16_t count = 0;
   };
 
-  // The port called `name`, or null when none is.
-  [[nodiscard]] Port* find_port(std::string_view name) const {
-    const auto found = std::ranges::find(config.ports, name, &PortConfig::name);
-    return found == config.ports.end()
-               ? nullptr
-               : ports.at(static_cast<std::size_t>(found - config.ports.begin())).get();
-  }
-
   BusConfig config;
   std::vector<std::unique_ptr<Port>> ports;  // in the order of config.ports
   std::map<std::string, PointEntry, std::less<>> points;
@@ -145,15 +137,17 @@ Result<PointReading, ReadError> SensorBus::read(std::string_view point) {
 Result<AddressWriteOutcome, AddressChangeError> SensorBus::write_address(
     const AddressChange& change) {
   assert(impl_ != nullptr && "write_address() on a moved-from SensorBus");
-  Impl::Port* const port = impl_->find_port(change.port);
-  if (port == nullptr) {
+  const std::vector<PortConfig>& configs = impl_->config.ports;
+  const auto found = std::ranges::find(configs, change.port, &PortConfig::name);
+  if (found == configs.end()) {
     return Unexpected<AddressChangeError>{AddressChangeError::unknown_port};
   }
   if (const std::optional<AddressChangeError> error = detail::check_addresses(change)) {
     return Unexpected<AddressChangeError>{*error};
   }
-  const std::scoped_lock lock(port->mutex);  // for the write and the read-back
-  return detail::write_address(*port->line, change);
+  Impl::Port& port = *impl_->ports.at(static_cast<std::size_t>(found - configs.begin()));
+  const std::scoped_lock lock(port.mutex);  // for the write and the read-back
+  return detail::write_address(*port.line, change);
 }
 
 const BusConfig& SensorBus::config() const noexcept {

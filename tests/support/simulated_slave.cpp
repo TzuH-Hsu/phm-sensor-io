@@ -345,14 +345,17 @@ std::vector<std::uint8_t> SimulatedSlave::read_reply(std::uint8_t function, std:
 }
 
 std::vector<std::uint8_t> SimulatedSlave::write_reply(std::uint16_t address, std::uint16_t value) {
+  const auto refused = [this](std::uint8_t code) {
+    return exception_reply(address_, kWriteSingleRegister, code);
+  };
   if (!address_register_) {
-    return exception_reply(address_, kWriteSingleRegister, kIllegalFunction);
+    return refused(kIllegalFunction);
   }
   if (address != address_register_->address) {
-    return exception_reply(address_, kWriteSingleRegister, kIllegalDataAddress);
+    return refused(kIllegalDataAddress);
   }
   if (value == 0 || value > kMaxSlaveAddress) {
-    return exception_reply(address_, kWriteSingleRegister, kIllegalDataValue);
+    return refused(kIllegalDataValue);
   }
   std::vector<std::uint8_t> reply{address_,
                                   kWriteSingleRegister,

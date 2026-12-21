@@ -24,9 +24,10 @@ struct AddressChange {
 enum class AddressWriteResult : std::uint8_t {
   // The read-back at the new address returned the new address.
   confirmed,
-  // The write got no valid reply (see fault). Only an exception response says
-  // that the device refused it: after any other fault the device may have
-  // applied the new address and its reply was lost.
+  // The write got an exception response or no valid reply (see fault). This does
+  // not prove that the address is unchanged: the device may have applied it and
+  // the reply was lost, or the exception code may say that it is still working
+  // on the request (0x05, acknowledge).
   write_failed,
   // The device answered at the new address, but not with the new address:
   // another register value (read_back) or an exception response.

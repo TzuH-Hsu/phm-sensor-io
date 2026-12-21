@@ -266,21 +266,12 @@ void prepare_line(modbus_t* context,
   modbus_flush(context);  // anything that arrived since the last check
 }
 
-}  // namespace
-
-struct ModbusRtuPort::State {
-  PortConfig config;
-  Context context;  // empty while the device is closed
-  // When the last request frame on this port finished: its reply was received,
-  // or the wait for it ended. Empty before the first one.
-  std::optional<std::chrono::steady_clock::time_point> last_exchange;
-
-  // Sends `request` once and adds its outcome to `exchange`, opening the
-  // device first if it is not open and closing it after io_error.
-  void send_once(const Request& request, Exchange& exchange);
-};
-
-void ModbusRtuPort::State::send_once(const Request& request, Exchange& exchange) {
+// Sends `request` once and adds its outcome to `exchange`, opening the device
+// first if it is not open and closing it after io_error. `context` and
+// `last_exchange` are the port's state.
+void send_once(const PortConfig& config, const Request& request, Context& context,
+               std::optional<std::chrono::steady_clock::time_point>& last_exchange,
+               Exchange& exchange) {
   if (!context) {
     context = open_device(config);
     if (!context) {
@@ -306,6 +297,16 @@ void ModbusRtuPort::State::send_once(const Request& request, Exchange& exchange)
   }
 }
 
+}  // namespace
+
+struct ModbusRtuPort::State {
+  PortConfig config;
+  Context context;  // empty while the device is closed
+  // When the last request frame on this port finished: its reply was received,
+  // or the wait for it ended. Empty before the first one.
+  std::optional<std::chrono::steady_clock::time_point> last_exchange;
+};
+
 ModbusRtuPort::ModbusRtuPort(PortConfig config)
     : state_(std::make_unique<State>(
           State{.config = std::move(config), .context = nullptr, .last_exchange = {}})) {}
@@ -317,9 +318,9 @@ Exchange ModbusRtuPort::read_registers(std::uint8_t slave, ReadFunction function
   const Request request = make_request(slave, static_cast<std::uint8_t>(function), first, count);
   const unsigned max_attempts = 1U + state_->config.transaction.retries;
   Exchange exchange;
-  state_->send_once(request, exchange);
+  send_once(state_->config, request, state_->context, state_->last_exchange, exchange);
   while (is_retried(exchange.fault) && exchange.attempts < max_attempts) {
-    state_->send_once(request, exchange);
+    send_once(state_->config, request, state_->context, state_->last_exchange, exchange);
   }
   return exchange;
 }
@@ -327,7 +328,8 @@ Exchange ModbusRtuPort::read_registers(std::uint8_t slave, ReadFunction function
 Exchange ModbusRtuPort::write_register(std::uint8_t slave, std::uint16_t register_address,
                                        std::uint16_t value) {
   Exchange exchange;
-  state_->send_once(make_request(slave, kWriteSingleRegister, register_address, value), exchange);
+  send_once(state_->config, make_request(slave, kWriteSingleRegister, register_address, value),
+            state_->context, state_->last_exchange, exchange);
   return exchange;
 }
 

@@ -15,6 +15,7 @@
 #include <functional>
 #include <optional>
 #include <stdexcept>
+#include <stop_token>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -99,6 +100,58 @@ sio::Quality quality_of(sio::SensorBus& bus, std::string_view point) {
   return reading->quality;
 }
 
+std::optional<sio::AddressChangeError> error_of(sio::SensorBus& bus,
+                                                const sio::AddressChange& change) {
+  const auto outcome = bus.write_address(change);
+  return outcome ? std::nullopt : std::optional{outcome.error()};
+}
+
+// `address` is refused as either address; the current one is reported first.
+void expect_out_of_range(sio::SensorBus& bus, std::uint8_t address) {
+  using Error = sio::AddressChangeError;
+  EXPECT_EQ(error_of(bus, change_of(address, kNew)), Error::current_address_out_of_range);
+  EXPECT_EQ(error_of(bus, change_of(kCurrent, address)), Error::new_address_out_of_range);
+  EXPECT_EQ(error_of(bus, change_of(address, address)), Error::current_address_out_of_range);
+}
+
+struct WriteCount {
+  int total = 0;
+  int followed_by_read_back = 0;  // the next request is Read Holding Registers
+};
+
+WriteCount count_writes(const Frames& frames) {
+  constexpr std::uint8_t kWriteSingleRegister = 0x06;
+  constexpr std::uint8_t kReadHoldingRegisters = 0x03;
+  WriteCount count;
+  for (std::size_t i = 0; i < frames.size(); ++i) {
+    if (frames.at(i).at(1) != kWriteSingleRegister) {
+      continue;
+    }
+    ++count.total;
+    if (i + 1 < frames.size() && frames.at(i + 1).at(1) == kReadHoldingRegisters) {
+      ++count.followed_by_read_back;
+    }
+  }
+  return count;
+}
+
+// Threads that read "at-current" again and again until they are destroyed.
+std::vector<std::jthread> keep_reading(sio::SensorBus& bus, std::size_t count,
+                                       std::atomic<int>& failed_reads) {
+  std::vector<std::jthread> readers;
+  readers.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    readers.emplace_back([&bus, &failed_reads](const std::stop_token& stop) {
+      while (!stop.stop_requested()) {
+        if (quality_of(bus, "at-current") != sio::Quality::ok) {
+          ++failed_reads;
+        }
+      }
+    });
+  }
+  return readers;
+}
+
 class AddressChangeTest : public ::testing::Test {
  protected:
   AddressChangeTest() {
@@ -161,21 +214,12 @@ TEST_F(AddressChangeTest, UnchangedAddressIsWrittenAndConfirmed) {
 
 TEST_F(AddressChangeTest, CallerErrorsSendNothing) {
   sio::SensorBus bus = make_bus(config_);
-  const auto error_of = [&bus](const sio::AddressChange& change) {
-    const auto outcome = bus.write_address(change);
-    return outcome ? std::nullopt : std::optional{outcome.error()};
-  };
-  for (const std::uint8_t address : {std::uint8_t{0}, std::uint8_t{248}, std::uint8_t{255}}) {
-    EXPECT_EQ(error_of(change_of(address, kNew)),
-              sio::AddressChangeError::current_address_out_of_range);
-    EXPECT_EQ(error_of(change_of(kCurrent, address)),
-              sio::AddressChangeError::new_address_out_of_range);
-    EXPECT_EQ(error_of(change_of(address, address)),
-              sio::AddressChangeError::current_address_out_of_range);
-  }
+  expect_out_of_range(bus, 0);
+  expect_out_of_range(bus, 248);
+  expect_out_of_range(bus, 255);
   sio::AddressChange other_port = change_of(0, 0);
   other_port.port = "no-such-port";
-  EXPECT_EQ(error_of(other_port), sio::AddressChangeError::unknown_port);
+  EXPECT_EQ(error_of(bus, other_port), sio::AddressChangeError::unknown_port);
 
   // A frame that was sent would have arrived before this read's request.
   EXPECT_EQ(quality_of(bus, "at-current"), sio::Quality::ok);
@@ -220,7 +264,9 @@ TEST_F(AddressChangeTest, InvalidReplyToTheWriteIsAFailedWriteAndIsNotRetried) {
 
   // Back to the current address, answered from a third one.
   slave_.reply_from_address(30, 1);
-  const sio::AddressWriteOutcome elsewhere = write_address(bus, change_of(kNew, kCurrent));
+  sio::AddressChange back = change_of(kNew, kNew);
+  back.new_address = kCurrent;
+  const sio::AddressWriteOutcome elsewhere = write_address(bus, back);
   EXPECT_EQ(elsewhere.result, sio::AddressWriteResult::write_failed);
   EXPECT_EQ(elsewhere.fault, sio::Fault::malformed_reply);
   EXPECT_EQ(slave_.requests_received(), 3U);
@@ -304,43 +350,22 @@ TEST_F(AddressChangeTest, NoOtherRequestIsSentBetweenTheWriteAndTheReadBack) {
   sio::SensorBus bus = make_bus(config_);
   constexpr int kWrites = 20;
   constexpr std::size_t kReaders = 3;
-  std::atomic<bool> stop{false};
   std::atomic<int> failed_reads{0};
   int confirmed = 0;
   {
-    std::vector<std::jthread> readers;
-    readers.reserve(kReaders);
-    for (std::size_t i = 0; i < kReaders; ++i) {
-      readers.emplace_back([&] {
-        while (!stop) {
-          if (quality_of(bus, "at-current") != sio::Quality::ok) {
-            ++failed_reads;
-          }
-        }
-      });
-    }
+    const auto readers = keep_reading(bus, kReaders, failed_reads);
     // The address stays the same, so the readers are answered throughout.
     for (int i = 0; i < kWrites; ++i) {
-      if (write_address(bus, change_of(kCurrent, kCurrent)).result ==
-          sio::AddressWriteResult::confirmed) {
-        ++confirmed;
-      }
+      const auto outcome = write_address(bus, change_of(kCurrent, kCurrent));
+      confirmed += outcome.result == sio::AddressWriteResult::confirmed ? 1 : 0;
     }
-    stop = true;
-  }
+  }  // stops and joins the readers
   EXPECT_EQ(confirmed, kWrites);
   EXPECT_EQ(failed_reads, 0);
 
   const Frames frames = slave_.request_frames();
   EXPECT_GT(frames.size(), std::size_t{2} * kWrites);  // the readers did run
-  constexpr std::uint8_t kWriteFunction = 0x06;
-  constexpr std::uint8_t kReadFunction = 0x03;
-  int writes = 0;
-  for (std::size_t i = 0; i + 1 < frames.size(); ++i) {
-    if (frames.at(i).at(1) == kWriteFunction) {
-      ++writes;
-      EXPECT_EQ(frames.at(i + 1).at(1), kReadFunction) << "request " << i + 1;
-    }
-  }
-  EXPECT_EQ(writes, kWrites);
+  const WriteCount writes = count_writes(frames);
+  EXPECT_EQ(writes.total, kWrites);
+  EXPECT_EQ(writes.followed_by_read_back, kWrites);
 }

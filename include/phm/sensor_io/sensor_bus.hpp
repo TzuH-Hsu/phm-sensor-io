@@ -69,8 +69,9 @@ class SensorBus {
   // lost the device may already have the new address, and a second write at the
   // old one would hide that. The read-back (function 0x03) follows only a valid
   // reply to the write and uses the port's retries; both use its response
-  // timeout. A bus failure is an AddressWriteOutcome, never an
-  // AddressChangeError; an AddressChangeError means nothing was sent.
+  // timeout. The serial adapter must not echo transmitted bytes back: the reply
+  // to 0x06 repeats the request, so an echo looks the same. A bus failure is an
+  // AddressWriteOutcome, never an AddressChangeError; an AddressChangeError means nothing was sent.
   // config() is not changed: to read the device at its new address, create a
   // new SensorBus from a configuration that names it.
   [[nodiscard]] Result<AddressWriteOutcome, AddressChangeError> write_address(
