@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include "fake_device_tree.hpp"
@@ -206,4 +209,40 @@ TEST(SensorBusPorts, RejectsRuntimeAliasesAndOpensTheCurrentNodeOnALaterRead) {
   tree.link(kPathB, second.device());
   expect_values(bus->read("point-2"), 40.0, 4.0);
   expect_values(bus->read("point-1"), 125.0, -50.0);
+}
+
+TEST(SensorBusPorts, OnlyOneOfTwoPortsOpeningTheSameNodeAtOnceSucceeds) {
+  constexpr int kRounds = 20;
+  for (int round = 0; round < kRounds; ++round) {
+    FakeDeviceTree tree(fixture_path("port_resolution/tree.json"));
+    SimulatedSlave slave(kSlave);
+    slave.set_input_registers(16, {0x00FA, 0xFF38});
+    sio::BusConfig config;
+    add_port(config, "1", tree.root() / kPathA);
+    add_port(config, "2", tree.root() / kPathB);
+    auto bus = sio::SensorBus::create(config);
+    ASSERT_TRUE(bus);
+    tree.link(kPathA, slave.device());
+    tree.link(kPathB, slave.device());
+
+    std::atomic<int> ok{0};
+    std::atomic<int> refused{0};
+    std::barrier start(2);
+    const auto read = [&](const char* point) {
+      start.arrive_and_wait();
+      const auto reading = bus->read(point);
+      if (reading && reading->quality == sio::Quality::ok) {
+        ++ok;
+      } else if (reading && reading->fault == sio::Fault::io_error && reading->attempts == 0) {
+        ++refused;
+      }
+    };
+    {
+      const std::jthread first(read, "point-1");
+      const std::jthread second(read, "point-2");
+    }
+    EXPECT_EQ(ok, 1);
+    EXPECT_EQ(refused, 1);
+    EXPECT_EQ(slave.requests_received(), 1U);
+  }
 }

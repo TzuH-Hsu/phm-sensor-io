@@ -39,7 +39,10 @@ class ModbusRtuPort {
   ModbusRtuPort(ModbusRtuPort&&) = delete;
   ModbusRtuPort& operator=(ModbusRtuPort&&) = delete;
 
-  [[nodiscard]] bool open(const DeviceIdentity& expected);
+  // Opens PortConfig::device. False, with nothing left open, when it cannot be
+  // opened or the path no longer leads to `expected`. The device must be closed.
+  [[nodiscard]] bool open(const DeviceIdentity& expected) noexcept;
+  // Closes the device if it is open.
   void close() noexcept;
 
   // Reads `count` registers from `first` of `slave` on an open device.

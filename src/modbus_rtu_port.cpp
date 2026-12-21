@@ -173,8 +173,8 @@ Attempt transact(modbus_t* context, std::uint8_t slave, ReadFunction function, s
 }
 
 // A context for `config` with its device open, or empty when it cannot be opened.
-Context open_device(const PortConfig& config, const std::filesystem::path& device) {
-  Context context{modbus_new_rtu(device.c_str(), static_cast<int>(config.serial.baud),
+Context open_device(const PortConfig& config) noexcept {
+  Context context{modbus_new_rtu(config.device.c_str(), static_cast<int>(config.serial.baud),
                                  parity_letter(config.serial.parity), 8, config.serial.stop_bits)};
   if (!context) {
     return context;
@@ -266,10 +266,10 @@ ModbusRtuPort::ModbusRtuPort(PortConfig config)
 
 ModbusRtuPort::~ModbusRtuPort() = default;
 
-bool ModbusRtuPort::open(const DeviceIdentity& expected) {
+bool ModbusRtuPort::open(const DeviceIdentity& expected) noexcept {
   assert(!state_->context);
   const auto& path = state_->config.device;
-  auto context = open_device(state_->config, path);
+  auto context = open_device(state_->config);
   // An enumeration-order name may have been recycled since resolution. Open
   // through the stable path and confirm it still names the reserved node.
   if (!context || device_identity(modbus_get_socket(context.get())) != expected ||

@@ -23,8 +23,9 @@ class DeviceIdentity {
 };
 
 // Follows links for a path, or identifies the node held by an open descriptor.
-[[nodiscard]] std::optional<DeviceIdentity> device_identity(const std::filesystem::path& path);
-[[nodiscard]] std::optional<DeviceIdentity> device_identity(int fd);
+[[nodiscard]] std::optional<DeviceIdentity> device_identity(
+    const std::filesystem::path& path) noexcept;
+[[nodiscard]] std::optional<DeviceIdentity> device_identity(int fd) noexcept;
 
 // The absolute canonical path of PortConfig::device, empty if unresolved.
 [[nodiscard]] std::optional<std::filesystem::path> resolve_device(const PortConfig& port);

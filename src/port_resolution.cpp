@@ -15,7 +15,7 @@
 
 namespace phm::sensor_io::detail {
 
-std::optional<DeviceIdentity> device_identity(const std::filesystem::path& path) {
+std::optional<DeviceIdentity> device_identity(const std::filesystem::path& path) noexcept {
   struct stat status{};
   if (stat(path.c_str(), &status) != 0) {
     return std::nullopt;
@@ -23,7 +23,7 @@ std::optional<DeviceIdentity> device_identity(const std::filesystem::path& path)
   return DeviceIdentity{status.st_dev, status.st_ino};
 }
 
-std::optional<DeviceIdentity> device_identity(int fd) {
+std::optional<DeviceIdentity> device_identity(int fd) noexcept {
   struct stat status{};
   if (fstat(fd, &status) != 0) {
     return std::nullopt;

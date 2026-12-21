@@ -68,21 +68,25 @@ struct SensorBus::Impl {
     std::uint16_t count = 0;
   };
 
-  // Called with the port mutex held. The node mutex covers only ownership
-  // changes and is never held during a transaction.
+  // Opens the node the port's link points at now. Called with the port mutex
+  // held. The node is reserved first, so no other port can open it through
+  // another path. The node mutex covers only the set of reserved nodes, never a
+  // filesystem or device call: a device that is slow to open or close delays no
+  // other port.
   bool open_port(Port& port) {
-    const std::scoped_lock lock(open_nodes_mutex);
     const auto path = detail::resolve_device(port.config);
     const auto node = path ? detail::device_identity(*path) : std::nullopt;
     if (!node) {
       return false;
     }
-    const auto [where, inserted] = open_nodes.insert(*node);
-    if (!inserted) {
-      return false;
+    {
+      const std::scoped_lock lock(open_nodes_mutex);
+      if (!open_nodes.insert(*node).second) {
+        return false;
+      }
     }
     if (!port.line.open(*node)) {
-      open_nodes.erase(where);
+      release_node(*node);
       return false;
     }
     port.node = node;
@@ -91,10 +95,14 @@ struct SensorBus::Impl {
 
   void close_port(Port& port) {
     assert(port.node);
-    const std::scoped_lock lock(open_nodes_mutex);
-    port.line.close();
-    open_nodes.erase(*port.node);
+    port.line.close();  // the node stays reserved until the device is closed
+    release_node(*port.node);
     port.node.reset();
+  }
+
+  void release_node(const detail::DeviceIdentity& node) {
+    const std::scoped_lock lock(open_nodes_mutex);
+    open_nodes.erase(node);
   }
 
   BusConfig config;
