@@ -20,7 +20,7 @@ std::optional<DeviceIdentity> device_identity(const std::filesystem::path& path)
   if (stat(path.c_str(), &status) != 0) {
     return std::nullopt;
   }
-  return DeviceIdentity{status.st_dev, status.st_ino};
+  return DeviceIdentity{status};
 }
 
 std::optional<DeviceIdentity> device_identity(int fd) noexcept {
@@ -28,7 +28,7 @@ std::optional<DeviceIdentity> device_identity(int fd) noexcept {
   if (fstat(fd, &status) != 0) {
     return std::nullopt;
   }
-  return DeviceIdentity{status.st_dev, status.st_ino};
+  return DeviceIdentity{status};
 }
 
 std::optional<std::filesystem::path> resolve_device(const PortConfig& port) {
