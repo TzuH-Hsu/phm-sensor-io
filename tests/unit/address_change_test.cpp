@@ -286,6 +286,48 @@ TEST_F(AddressChangeTest, UnansweredWriteIsAFailedWriteAndIsNotRetried) {
   EXPECT_EQ(slave_.request_frames().at(0), frame("write_10_to_20"));
 }
 
+TEST_F(AddressChangeTest, IncompleteReplyToTheWriteIsAFailedWriteAndIsNotRetried) {
+  config_.ports.at(0).transaction.retries = 5;
+  sio::SensorBus bus = make_bus(config_);
+  slave_.truncate_reply(1, 1);
+  const sio::AddressWriteOutcome truncated = write_address(bus);
+  EXPECT_EQ(truncated.result, sio::AddressWriteResult::write_failed);
+  EXPECT_EQ(truncated.fault, sio::Fault::no_reply);
+  // Only the reply was lost: the device already has the new address, and the
+  // next request on the line is this read.
+  EXPECT_EQ(quality_of(bus, "at-new"), sio::Quality::ok);
+  EXPECT_EQ(slave_.requests_received(), 2U);
+
+  // Every gap is shorter than the limit of 112 ms, the whole reply takes 700 ms.
+  slave_.send_in_pieces(1, std::chrono::milliseconds{100}, 1);
+  sio::AddressChange back = change_of(kNew, kNew);
+  back.new_address = kCurrent;
+  const sio::AddressWriteOutcome slow = write_address(bus, back);
+  EXPECT_EQ(slow.result, sio::AddressWriteResult::write_failed);
+  EXPECT_EQ(slow.fault, sio::Fault::no_reply);
+  EXPECT_FALSE(slave_.request_times().at(2).reply_sent.has_value());
+  EXPECT_EQ(slave_.requests_received(), 3U);
+}
+
+TEST_F(AddressChangeTest, NothingIsWrittenWhileTheLineIsNotQuiet) {
+  config_.ports.at(0).serial.baud = 1200;  // 32 ms of silence before a request
+  config_.ports.at(0).transaction = {.response_timeout = std::chrono::milliseconds{10},
+                                     .retries = 0};
+  sio::SensorBus bus = make_bus(config_);
+  {
+    std::atomic<bool> quiet{false};
+    const std::jthread noise(
+        [this, &quiet] { slave_.send_noise_until([&quiet] { return quiet.load(); }); });
+    const sio::AddressWriteOutcome outcome = write_address(bus);
+    quiet = true;
+    EXPECT_EQ(outcome.result, sio::AddressWriteResult::write_failed);
+    EXPECT_EQ(outcome.fault, sio::Fault::no_reply);
+  }
+  // The first request the slave gets is this read, at the unchanged address.
+  EXPECT_EQ(quality_of(bus, "at-current"), sio::Quality::ok);
+  EXPECT_EQ(slave_.requests_received(), 1U);
+}
+
 TEST_F(AddressChangeTest, InvalidReplyToTheWriteIsAFailedWriteAndIsNotRetried) {
   sio::SensorBus bus = make_bus(config_);
   slave_.corrupt_crc(1);

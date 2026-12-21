@@ -28,7 +28,8 @@ enum class AddressWriteResult : std::uint8_t {
   // The write got an exception response or no valid reply (see fault). This does
   // not prove that the address is unchanged: the device may have applied it and
   // the reply was lost, or the exception code may say that it is still working
-  // on the request (0x05, acknowledge).
+  // on the request (0x05, acknowledge). no_reply is also the fault when the
+  // line did not go quiet within the response timeout and nothing was sent.
   write_failed,
   // The device answered at the new address, but not with the new address:
   // another register value (read_back) or an exception response.

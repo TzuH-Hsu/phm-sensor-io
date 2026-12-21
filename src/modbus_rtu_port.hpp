@@ -7,6 +7,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -59,7 +60,9 @@ class ModbusRtuPort {
   // Writes `value` into the holding register `register_address` of `slave`
   // with Write Single Register (0x06) on an open device, waiting for the line
   // as read_registers() does. Sends one request whatever the port's retries
-  // are: a write whose reply was lost may have been carried out. A valid reply
+  // are: a write whose reply was lost may have been carried out. Sends nothing,
+  // and reports no_reply with 0 attempts, when the line does not go silent
+  // within the response timeout; a read is sent all the same. A valid reply
   // repeats the request; anything else with a valid CRC, except an exception
   // response, is malformed_reply. The caller closes the device on io_error.
   [[nodiscard]] Exchange write_register(std::uint8_t slave, std::uint16_t register_address,
@@ -74,5 +77,14 @@ class ModbusRtuPort {
 // to whole microseconds, or 1.75 ms above 19200 baud. About 4.0 ms at 9600 baud
 // and 2.0 ms at 19200.
 [[nodiscard]] std::chrono::microseconds inter_frame_silence(std::uint32_t baud) noexcept;
+
+// The longest time from the first byte of a reply of `length` bytes to its
+// last: 2.5 character times for each byte, which is every character followed by
+// the longest gap RTU allows inside a frame, rounded up to whole microseconds,
+// plus a margin of 100 ms for the adapter and the system. About 113 ms for two
+// registers at the default serial settings and 5.9 s for the longest reply (255
+// bytes) at 1200 baud.
+[[nodiscard]] std::chrono::microseconds reply_limit(const SerialSettings& serial,
+                                                    std::size_t length) noexcept;
 
 }  // namespace phm::sensor_io::detail

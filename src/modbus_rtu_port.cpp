@@ -3,11 +3,11 @@
 // The Modbus RTU transport. The only file that includes <modbus.h>.
 //
 // libmodbus opens the device, applies the serial settings, frames the request
-// with its CRC, waits for the reply within the response timeout and checks the
-// reply's CRC. The request is sent with modbus_send_raw_request() and the
-// reply taken with modbus_receive_confirmation(), so this file classifies the
-// reply itself: libmodbus's own read functions turn an exception code they do
-// not know into a generic error and lose it.
+// with its CRC and sends it. The reply is received here (receive_reply()), not
+// with libmodbus's receive functions: libmodbus starts its byte timeout again
+// with every byte, so a reply that trickles in has no limit as a whole, and its
+// read functions turn an exception code they do not know into a generic error
+// and lose it.
 //
 // Line state before every request frame, the first attempt of a read as well
 // as each retry (prepare_line()): the line must have been silent for the RTU
@@ -18,6 +18,8 @@
 
 #include <modbus.h>
 #include <poll.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -47,6 +49,10 @@ constexpr std::size_t kCrcLength = 2;
 constexpr std::size_t kReplyHeaderLength = 3;
 // slave, function, exception code, CRC
 constexpr std::size_t kExceptionReplyLength = 3 + kCrcLength;
+// slave, function, register address, value, CRC
+constexpr std::size_t kWriteReplyLength = 6 + kCrcLength;
+
+using Clock = std::chrono::steady_clock;
 
 struct ModbusCloser {
   void operator()(modbus_t* context) const noexcept {
@@ -71,25 +77,6 @@ char parity_letter(Parity parity) noexcept {
 bool is_retried(Fault fault) noexcept {
   return fault == Fault::no_reply || fault == Fault::crc_mismatch ||
          fault == Fault::malformed_reply;
-}
-
-// The fault of a failed modbus_send_raw_request() or
-// modbus_receive_confirmation(), from errno.
-Fault fault_from_errno(int error) noexcept {
-  switch (error) {
-    case ETIMEDOUT:
-      return Fault::no_reply;
-    case EMBBADCRC:
-      return Fault::crc_mismatch;
-    case EMBBADDATA:
-    case EMBBADEXC:
-    case EMBBADSLAVE:
-    case EMBMDATA:
-    case EMBUNKEXC:
-      return Fault::malformed_reply;
-    default:
-      return Fault::io_error;
-  }
 }
 
 // One request frame and its reply.
@@ -128,13 +115,13 @@ Request make_request(std::uint8_t slave, std::uint8_t function, std::uint16_t re
   };
 }
 
-// Checks the reply to `request`, whose CRC libmodbus has verified, and takes
-// its registers when the request was a read.
+// Checks the reply to `request` and takes its registers when the request was a
+// read. The CRC has been verified, except in a reply from another slave address.
 Attempt parse_reply(std::span<const std::uint8_t> reply, const Request& request) {
   const auto [slave, function, address_high, address_low, count_high, count_low] = request;
   Attempt attempt{.sent = true, .fault = Fault::malformed_reply, .exception_code = {}, .words = {}};
   if (reply.size() < kExceptionReplyLength) {
-    return attempt;  // also a reply from another slave address, which libmodbus reports as empty
+    return attempt;
   }
   std::array<std::uint8_t, kReplyHeaderLength> header{};
   std::ranges::copy(reply.first(kReplyHeaderLength), header.begin());
@@ -167,25 +154,143 @@ Attempt parse_reply(std::span<const std::uint8_t> reply, const Request& request)
   return attempt;
 }
 
+bool is_write(const Request& request) noexcept {
+  return std::get<1>(request) == kWriteSingleRegister;
+}
+
+// The length of the valid reply to `request`; an exception response is shorter.
+std::size_t reply_length(const Request& request) noexcept {
+  if (is_write(request)) {
+    return kWriteReplyLength;
+  }
+  const std::size_t count = (std::size_t{std::get<4>(request)} << 8U) | std::get<5>(request);
+  return kReplyHeaderLength + (count * 2) + kCrcLength;
+}
+
+// CRC-16/MODBUS (polynomial 0xA001 reflected, initial 0xFFFF). Over a whole
+// frame, its own CRC included, it is 0 when the frame is intact.
+std::uint16_t crc16(std::span<const std::uint8_t> bytes) noexcept {
+  unsigned crc = 0xFFFF;
+  for (const std::uint8_t byte : bytes) {
+    crc ^= byte;
+    for (int bit = 0; bit < 8; ++bit) {
+      crc = (crc & 1U) != 0 ? (crc >> 1U) ^ 0xA001U : crc >> 1U;
+    }
+  }
+  return static_cast<std::uint16_t>(crc);
+}
+
+// The length of the frame that begins with `bytes`, as its function code and
+// byte count give it, or empty while its first 3 bytes are not all there.
+std::optional<std::size_t> frame_length(std::span<const std::uint8_t> bytes) noexcept {
+  constexpr std::uint8_t kLastReadFunction = 0x04;  // 0x01-0x04 carry a byte count
+  if (bytes.size() < kReplyHeaderLength) {
+    return std::nullopt;
+  }
+  std::array<std::uint8_t, kReplyHeaderLength> header{};
+  std::ranges::copy(bytes.first(kReplyHeaderLength), header.begin());
+  const auto [slave, function, third] = header;
+  if (function == kWriteSingleRegister) {
+    return kWriteReplyLength;
+  }
+  if (function >= 1 && function <= kLastReadFunction) {
+    return kReplyHeaderLength + third + kCrcLength;
+  }
+  return kExceptionReplyLength;
+}
+
+// How long the reply to one request may take.
+struct ReplyTimes {
+  Clock::duration to_begin;     // until its first byte
+  Clock::duration to_complete;  // from its first byte to its last
+};
+
+// A received frame, or the fault when there is none.
+struct Reply {
+  Fault fault = Fault::none;
+  std::array<std::uint8_t, MODBUS_RTU_MAX_ADU_LENGTH> buffer{};
+  std::size_t length = 0;  // of the frame in `buffer`, when fault is none
+};
+
+// Waits until bytes arrive on the open device `line`, but not past `deadline`,
+// and reads them into `space`. After `deadline` it still takes, without waiting,
+// what the system has already received. Returns how many bytes it read, 0 when
+// none arrived in time, or -1 when the device failed.
+ssize_t read_until(int line, Clock::time_point deadline, std::span<std::uint8_t> space) noexcept {
+  for (;;) {
+    // poll() takes milliseconds: rounded up, so it never ends before the deadline.
+    const auto left = std::max(deadline - Clock::now(), Clock::duration::zero());
+    const auto wait_ms = std::chrono::ceil<std::chrono::milliseconds>(left).count();
+    pollfd events{.fd = line, .events = POLLIN, .revents = 0};
+    const int ready = poll(&events, 1, static_cast<int>(wait_ms));
+    if (ready == 0) {
+      return 0;
+    }
+    const ssize_t count = ready == -1 ? -1 : ::read(line, space.data(), space.size());
+    if (count > 0) {
+      return count;
+    }
+    if (count == 0 || (errno != EINTR && errno != EAGAIN)) {
+      return -1;  // 0 from read(): the device is gone
+    }
+  }
+}
+
+// Receives one frame from the open device `line`. The frame ends where its
+// header says; bytes after it are ignored. Its CRC is not checked here.
+//
+// The second limit covers the whole frame and not the gaps in it, so it does
+// not matter in what pieces an adapter hands the bytes over. Bytes that are
+// already there when a limit has passed still count: a process that was not
+// scheduled in time does not lose a reply that arrived in time.
+Reply receive_reply(int line, const ReplyTimes& times) {
+  Reply reply;
+  std::size_t received = 0;
+  auto deadline = Clock::now() + times.to_begin;
+  for (;;) {
+    const bool last_look = received > 0 && Clock::now() >= deadline;
+    const ssize_t count = read_until(line, deadline, std::span(reply.buffer).subspan(received));
+    if (count <= 0) {
+      reply.fault = count == 0 ? Fault::no_reply : Fault::io_error;
+      return reply;
+    }
+    if (received == 0) {
+      deadline = Clock::now() + times.to_complete;
+    }
+    received += static_cast<std::size_t>(count);
+    reply.length = frame_length(std::span(reply.buffer).first(received)).value_or(0);
+    if (reply.length > reply.buffer.size()) {
+      reply.fault = Fault::malformed_reply;  // longer than any RTU frame
+      return reply;
+    }
+    if (reply.length != 0 && received >= reply.length) {
+      return reply;
+    }
+    if (last_look) {
+      reply.fault = Fault::no_reply;
+      return reply;
+    }
+  }
+}
+
 // One request frame on an open context and its reply.
-Attempt transact(modbus_t* context, const Request& request) {
+Attempt transact(modbus_t* context, const Request& request, const ReplyTimes& times) {
   if (modbus_set_slave(context, request.front()) == -1) {
     return Attempt{.sent = false, .fault = Fault::io_error, .exception_code = {}, .words = {}};
   }
   if (modbus_send_raw_request(context, request.data(), static_cast<int>(request.size())) == -1) {
     return Attempt{.sent = false, .fault = Fault::io_error, .exception_code = {}, .words = {}};
   }
-  std::array<std::uint8_t, MODBUS_RTU_MAX_ADU_LENGTH> reply{};
-  const int length = modbus_receive_confirmation(context, reply.data());
-  if (length == -1) {
-    return Attempt{
-        .sent = true,
-        .fault = fault_from_errno(errno),
-        .exception_code = {},
-        .words = {},
-    };
+  const Reply reply = receive_reply(modbus_get_socket(context), times);
+  if (reply.fault != Fault::none) {
+    return Attempt{.sent = true, .fault = reply.fault, .exception_code = {}, .words = {}};
   }
-  return parse_reply(std::span(reply).first(static_cast<std::size_t>(length)), request);
+  const auto frame = std::span(reply.buffer).first(reply.length);
+  // A reply from another slave address is malformed_reply, whatever its CRC.
+  if (frame.front() == request.front() && crc16(frame) != 0) {
+    return Attempt{.sent = true, .fault = Fault::crc_mismatch, .exception_code = {}, .words = {}};
+  }
+  return parse_reply(frame, request);
 }
 
 // A context for `config` with its device open, or empty when it cannot be opened.
@@ -198,12 +303,6 @@ Context open_device(const PortConfig& config) noexcept {
   // These rules are the only retries; libmodbus neither reconnects nor
   // flushes on its own.
   modbus_set_error_recovery(context.get(), MODBUS_ERROR_RECOVERY_NONE);
-  const auto timeout = config.transaction.response_timeout;
-  const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(timeout);
-  const auto microseconds =
-      std::chrono::duration_cast<std::chrono::microseconds>(timeout - seconds);
-  modbus_set_response_timeout(context.get(), static_cast<std::uint32_t>(seconds.count()),
-                              static_cast<std::uint32_t>(microseconds.count()));
   if (modbus_connect(context.get()) == -1) {
     context.reset();  // modbus_close() on a context that failed to connect is harmless
   }
@@ -224,6 +323,23 @@ std::chrono::microseconds inter_frame_silence(std::uint32_t baud) noexcept {
   return std::chrono::microseconds{static_cast<std::int64_t>((kBitTimesMicro + rate - 1) / rate)};
 }
 
+std::chrono::microseconds reply_limit(const SerialSettings& serial, std::size_t length) noexcept {
+  // Added once to every reply: the time an adapter and the system take to hand
+  // over received bytes (USB serial adapters commonly hold them for up to
+  // 16 ms), and a slave clock that runs slow.
+  constexpr std::chrono::milliseconds kMargin{100};
+  // A start bit and 8 data bits, then the parity and stop bits.
+  const std::uint64_t bits_per_character =
+      9U + (serial.parity == Parity::none ? 0U : 1U) + serial.stop_bits;
+  // RTU allows a gap of up to 1.5 characters after each character, so a valid
+  // frame takes at most 2.5 character times for each byte.
+  constexpr std::uint64_t kCharacterTimesMicro = 2'500'000;
+  const std::uint64_t rate = std::max<std::uint32_t>(serial.baud, 1);
+  const std::uint64_t micros =
+      ((length * bits_per_character * kCharacterTimesMicro) + rate - 1) / rate;
+  return std::chrono::microseconds{static_cast<std::int64_t>(micros)} + kMargin;
+}
+
 namespace {
 
 // Waits until the line has been silent for `silence` since the last frame
@@ -236,7 +352,8 @@ namespace {
 // (bytes arrived, at an unknown time, or nothing is known about the line yet)
 // the buffer is discarded and the line watched until it stays quiet for
 // `silence`, or until `give_up`, so a noisy line cannot hold a read forever.
-void prepare_line(modbus_t* context,
+// Returns whether the line went silent.
+bool prepare_line(modbus_t* context,
                   std::optional<std::chrono::steady_clock::time_point> last_exchange,
                   std::chrono::microseconds silence,
                   std::chrono::steady_clock::time_point give_up) {
@@ -247,6 +364,7 @@ void prepare_line(modbus_t* context,
   const int silence_ms =
       static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(silence).count());
   bool quiet_since_last_exchange = last_exchange.has_value();
+  bool silent = true;
   for (;;) {
     pollfd line{.fd = modbus_get_socket(context), .events = POLLIN, .revents = 0};
     const int ready = poll(&line, 1, quiet_since_last_exchange ? 0 : silence_ms);
@@ -260,20 +378,37 @@ void prepare_line(modbus_t* context,
     modbus_flush(context);  // discarded bytes are not reported
     quiet_since_last_exchange = false;
     if (std::chrono::steady_clock::now() >= give_up) {
+      silent = false;
       break;
     }
   }
   modbus_flush(context);  // anything that arrived since the last check
+  return silent;
 }
 
 // Sends `request` once on the open `context` and adds its outcome to
-// `exchange`. `last_exchange` is the port's state.
+// `exchange`. `last_exchange` is the port's state. Every request of the port,
+// read or write, goes through here, so the limits for its reply are set here.
+//
+// On a line that does not go quiet a read is still sent, since it changes
+// nothing, but a write is not: it could be carried out while its reply is lost
+// in the noise.
 void send_once(const PortConfig& config, const Request& request, modbus_t* context,
                std::optional<std::chrono::steady_clock::time_point>& last_exchange,
                Exchange& exchange) {
-  prepare_line(context, last_exchange, inter_frame_silence(config.serial.baud),
-               std::chrono::steady_clock::now() + config.transaction.response_timeout);
-  Attempt attempt = transact(context, request);
+  // The silence itself is not counted in the time a noisy line gets: at 1200
+  // baud it is longer than the shortest response timeout.
+  const std::chrono::microseconds silence = inter_frame_silence(config.serial.baud);
+  const bool silent = prepare_line(context, last_exchange, silence,
+                                   Clock::now() + silence + config.transaction.response_timeout);
+  if (!silent && is_write(request)) {
+    exchange.fault = Fault::no_reply;
+    last_exchange.reset();  // bytes were discarded, so the next request watches the line again
+    return;
+  }
+  Attempt attempt = transact(context, request,
+                             {.to_begin = config.transaction.response_timeout,
+                              .to_complete = reply_limit(config.serial, reply_length(request))});
   if (attempt.sent) {
     ++exchange.attempts;
     last_exchange = std::chrono::steady_clock::now();

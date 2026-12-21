@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -446,4 +447,89 @@ TEST_F(SensorBusTest, InterFrameSilenceIsKept) {
   const auto gap = times.at(1).request_received -
                    times.at(0).reply_sent.value_or(std::chrono::steady_clock::time_point::max());
   EXPECT_GE(gap, std::chrono::microseconds{4000});
+}
+
+// The limit for a reply that has begun (#105). The slave sends at the speed the
+// test gives, whatever the configured baud rate, which only sets the limit.
+
+TEST_F(SensorBusTest, ReplyThatStopsAfterItsFirstByteIsATimeout) {
+  config_.ports.at(0).transaction.retries = 0;
+  sio::SensorBus bus = make_bus(config_);
+  constexpr std::size_t kReads = 3;
+  slave_.truncate_reply(1, kReads);
+  auto shortest = std::chrono::steady_clock::duration::max();
+  for (std::size_t i = 0; i < kReads; ++i) {
+    const auto start = std::chrono::steady_clock::now();
+    const sio::PointReading reading = read_point(bus);
+    shortest = std::min(shortest, std::chrono::steady_clock::now() - start);
+    EXPECT_EQ(reading.fault, sio::Fault::no_reply);
+    expect_all_empty(reading);
+  }
+  // At most 50 ms for the first byte and 113 ms for the rest. The shortest of
+  // three reads, with room to spare, so a busy machine does not fail the test.
+  EXPECT_LT(shortest, std::chrono::milliseconds{400});
+}
+
+TEST_F(SensorBusTest, ReplyThatPassesTheLimitIsATimeoutAlthoughEveryGapIsShort) {
+  config_.ports.at(0).serial.baud = 115200;
+  config_.ports.at(0).transaction.retries = 0;
+  config_.points.at(0).values.at(0).register_address = 0;
+  config_.points.at(0).values.at(1).register_address = 124;
+  slave_.set_input_registers(0, std::vector<std::uint16_t>(125, 0x0002));
+  sio::SensorBus bus = make_bus(config_);
+  // 255 bytes take 2.5 s; the limit is 161 ms.
+  slave_.send_in_pieces(1, std::chrono::milliseconds{10}, 1);
+
+  const sio::PointReading reading = read_point(bus);
+  EXPECT_EQ(reading.fault, sio::Fault::no_reply);
+  expect_all_empty(reading);
+  // The read did not wait for the end of the reply.
+  EXPECT_FALSE(slave_.request_times().at(0).reply_sent.has_value());
+}
+
+TEST_F(SensorBusTest, LongestReplyAtTheLowestBaudRateIsRead) {
+  config_.ports.at(0).serial.baud = 1200;
+  config_.ports.at(0).transaction = {
+      .response_timeout = sio::TransactionSettings{}.response_timeout, .retries = 0};
+  config_.points.at(0).values.at(0).register_address = 0;
+  config_.points.at(0).values.at(1).register_address = 124;
+  slave_.set_input_registers(0, std::vector<std::uint16_t>(125, 0x0002));
+  sio::SensorBus bus = make_bus(config_);
+
+  // At line speed, 11 bits for each byte.
+  slave_.send_in_pieces(1, std::chrono::microseconds{9167}, 1);
+  EXPECT_EQ(read_point(bus).quality, sio::Quality::ok);
+
+  // The same reply from an adapter that hands over 62 bytes at a time: the gaps
+  // are longer than the response timeout.
+  slave_.send_in_pieces(62, std::chrono::microseconds{62 * 9167}, 1);
+  EXPECT_EQ(read_point(bus).quality, sio::Quality::ok);
+}
+
+TEST_F(SensorBusTest, LateRestOfAReplyIsNotTakenAsTheNextReadsReply) {
+  config_.ports.at(0).transaction.retries = 0;
+  sio::SensorBus bus = make_bus(config_);
+  // 9 bytes in three pieces 600 ms apart; the limit is 113 ms.
+  slave_.send_in_pieces(4, std::chrono::milliseconds{600}, 1);
+  EXPECT_EQ(read_point(bus).fault, sio::Fault::no_reply);
+
+  const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+  while (!slave_.request_times().at(0).reply_sent && std::chrono::steady_clock::now() < give_up) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+  }
+  ASSERT_TRUE(slave_.request_times().at(0).reply_sent.has_value());
+  slave_.set_input_registers(16, {0x0064, 0x0028});
+
+  const sio::PointReading reading = read_point(bus);
+  EXPECT_EQ(reading.quality, sio::Quality::ok);
+  EXPECT_EQ(reading.values.at(0).raw, std::vector<std::uint16_t>{0x0064});
+  EXPECT_EQ(reading.values.at(1).raw, std::vector<std::uint16_t>{0x0028});
+}
+
+TEST_F(SensorBusTest, RetryAfterAnIncompleteReplyIsOk) {
+  sio::SensorBus bus = make_bus(config_);
+  slave_.truncate_reply(1, 1);
+  const sio::PointReading reading = read_point(bus);
+  EXPECT_EQ(reading.quality, sio::Quality::ok);
+  EXPECT_EQ(reading.attempts, 2);
 }

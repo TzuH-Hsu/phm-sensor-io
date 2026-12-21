@@ -201,6 +201,25 @@ void SimulatedSlave::reply_late(std::chrono::milliseconds delay, std::size_t cou
   late_ = {.value = delay, .count = count};
 }
 
+void SimulatedSlave::truncate_reply(std::size_t length, std::size_t count) {
+  const std::scoped_lock lock(mutex_);
+  truncated_ = {.value = length, .count = count};
+}
+
+void SimulatedSlave::send_in_pieces(std::size_t piece, std::chrono::microseconds interval,
+                                    std::size_t count) {
+  const std::scoped_lock lock(mutex_);
+  pieces_ = {.value = {.length = piece, .interval = interval}, .count = count};
+}
+
+void SimulatedSlave::send_noise_until(const std::function<bool()>& stop) const {
+  constexpr std::array<std::uint8_t, 1> kNoise{0x55};
+  while (!stop()) {
+    write_all(kNoise);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
 void SimulatedSlave::hold_replies_until(std::function<bool()> release) {
   const std::scoped_lock lock(mutex_);
   release_ = std::move(release);
@@ -251,6 +270,7 @@ void SimulatedSlave::handle(const Request& request,
   std::vector<std::uint8_t> reply;
   std::function<bool()> release;
   std::optional<std::chrono::milliseconds> late;
+  std::optional<Pieces> pieces;
   std::size_t index = 0;
   {
     const std::scoped_lock lock(mutex_);
@@ -262,6 +282,12 @@ void SimulatedSlave::handle(const Request& request,
     if (!reply.empty() && take(late_)) {
       late = late_.value;
     }
+    if (!reply.empty() && take(truncated_)) {
+      reply.resize(std::min(reply.size(), truncated_.value));
+    }
+    if (!reply.empty() && take(pieces_)) {
+      pieces = pieces_.value;
+    }
   }
   if (reply.empty()) {
     return;
@@ -272,7 +298,11 @@ void SimulatedSlave::handle(const Request& request,
   while (release && !release() && !stop_) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  write_all(reply);
+  if (pieces) {
+    write_pieces(reply, *pieces);
+  } else {
+    write_all(reply);
+  }
   const auto sent = std::chrono::steady_clock::now();
   const std::scoped_lock lock(mutex_);
   times_.at(index).reply_sent = sent;
@@ -368,6 +398,18 @@ std::vector<std::uint8_t> SimulatedSlave::write_reply(std::uint16_t address, std
     address_ = address_register_->written;
   }
   return reply;
+}
+
+void SimulatedSlave::write_pieces(std::span<const std::uint8_t> bytes, const Pieces& pieces) const {
+  // Against one start time, so a late wake-up does not delay the pieces after it.
+  auto due = std::chrono::steady_clock::now();
+  while (!bytes.empty() && !stop_) {
+    std::this_thread::sleep_until(due);
+    due += pieces.interval;
+    const std::size_t length = std::min(pieces.length, bytes.size());
+    write_all(bytes.first(length));
+    bytes = bytes.subspan(length);
+  }
 }
 
 void SimulatedSlave::write_all(std::span<const std::uint8_t> bytes) const {

@@ -31,7 +31,11 @@ struct SerialSettings {
 
 // Timeout and retries of every transaction on one port.
 struct TransactionSettings {
-  std::chrono::milliseconds response_timeout{500};  // 10-10000 ms
+  // The longest wait for a reply to begin, 10-10000 ms. A reply that has begun
+  // must be complete within a second limit, which the library derives from the
+  // serial settings and the length of the reply: 2.5 character times for each
+  // byte plus 100 ms (README, Errors, retries and threads).
+  std::chrono::milliseconds response_timeout{500};
   std::uint8_t retries = 1;  // 0-5; one read sends at most 1 + retries requests
 };
 

@@ -18,7 +18,8 @@ enum class Quality : std::uint8_t { ok, stale, timeout, crc_error, out_of_range 
 //   Valid reply, every value within range                     none                ok
 //   Valid reply, a value outside [min, max] or a float32
 //     that is NaN or infinite                                 none                out_of_range
-//   No complete reply within the response timeout             no_reply            timeout
+//   No reply within the response timeout, or one that
+//     is not complete within the reply limit                  no_reply            timeout
 //   The port could not be opened, read or written             io_error            timeout
 //   Reply with a CRC-16/MODBUS mismatch                       crc_mismatch        crc_error
 //   Reply from another slave address, with another
