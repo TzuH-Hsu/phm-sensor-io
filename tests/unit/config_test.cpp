@@ -437,7 +437,8 @@ TEST(ConfigDevice, RejectsEnumerationOrderPathsAfterLexicalNormalization) {
   constexpr std::string_view message =
       "enumeration-order device node; configure a /dev/serial/by-path/ or /dev/serial/by-id/ "
       "link or a fixed symlink";
-  for (const char* device : {"/dev/./ttyUSB0", "/dev/ttyACM12", "/dev/sub/../ttyUSB42"}) {
+  for (const char* device :
+       {"/dev/./ttyUSB0", "/dev/ttyACM12", "/dev/sub/../ttyUSB42", "/dev/ttyUSB0/"}) {
     const auto parsed = sio::parse_config(defaults_with("/dev/ttyTEST0", device));
     ASSERT_FALSE(parsed) << device;
     expect_device_error(parsed.error(), "/ports/0/device", message);
