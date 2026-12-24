@@ -113,7 +113,7 @@ Other conventions:
 When reviewing a pull request, check the following and report only actual problems:
 
 - **Issue and documentation**: compare the change with the linked issue's Contract and Interface, and with what `README.md`, `docs/development.md` and the public headers state. Flag behaviour that differs from them, such as a reading reported as `ok` when it is not, or a raw register value that is no longer kept alongside the decoded one.
-- **Public API, ABI and configuration format**: changes under `include/phm/sensor_io/` (signatures, types, enum values, error results, ownership and lifetime) and to the point configuration file format. Flag breaking changes the pull request does not call out, and configuration files that used to load and no longer do.
+- **Public API, ABI and configuration format**: changes under `include/phm/sensor_io/` (signatures, types, enum values, error results, ownership and lifetime) and to the point configuration file format. Flag breaking changes the pull request does not call out, and configuration files that used to load and no longer do. A patch release keeps the ABI: flag a pull request typed `fix`, without `!`, that changes the size, layout or signature of anything public, such as a new struct member (`docs/development.md`, Versions and compatibility).
 - **Data integrity and safety**: readings silently dropped, interpolated or mis-scaled; framing and CRC checks on bus input; buffer bounds on anything read from the bus or a configuration file; thread safety. Code, tests and fixtures carry no credentials, real deployment detail or captured data.
 - Do not comment on formatting, naming, include order or anything `make lint` catches.
 

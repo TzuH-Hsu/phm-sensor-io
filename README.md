@@ -251,7 +251,7 @@ build/dev/tests/sensor_bus_test
 
 The library has no executable of its own, so this test program is the local run: it reads registers from a simulated Modbus RTU slave over a pseudo-terminal through libmodbus, exactly as from a serial device, with no hardware. It prints the GoogleTest report for the `SensorBusTest` cases, ends with `[  PASSED  ]` and exits 0.
 
-To use the library from another CMake project, install it with `cmake --install build/dev --prefix <dir>` and call `find_package(phm_sensor_io CONFIG REQUIRED)` there with `<dir>` on `CMAKE_PREFIX_PATH`; `make test-install` does this with [`tests/consumer/`](tests/consumer/CMakeLists.txt).
+To use the library from another CMake project, install it with `cmake --install build/dev --prefix <dir>` and call `find_package(phm_sensor_io CONFIG REQUIRED)` there with `<dir>` on `CMAKE_PREFIX_PATH`; `make test-install` does this with [`tests/consumer/`](tests/consumer/CMakeLists.txt). Before 1.0 a minor release may change the API and the ABI, so `find_package()` accepts, and a program linked with the shared library loads, only the same 0.x minor version (SONAME `libphm_sensor_io.so.0.<minor>`); a patch release keeps both. See [Versions and compatibility](docs/development.md#versions-and-compatibility).
 
 ### 7. Before opening a pull request
 
