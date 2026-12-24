@@ -245,3 +245,55 @@ TEST_F(SimulatedSlaveTest, RecordsRequestAndReplyTimes) {
   EXPECT_GE(times.at(1).reply_sent.value_or(std::chrono::steady_clock::time_point::min()),
             times.at(1).request_received);
 }
+
+TEST_F(SimulatedSlaveTest, AnswersEveryAddedSlaveFromItsOwnRegisters) {
+  const Master master(slave_);
+  slave_.add_slave(11);
+  slave_.set_input_registers(11, 16, {0x0001, 0x0002});
+
+  const auto read_of = [&master](std::uint8_t address) {
+    std::vector<std::uint8_t> request{address, 0x04, 0x00, 0x10, 0x00, 0x02};
+    const std::uint16_t crc = testing_support::crc16_modbus(request);
+    request.push_back(static_cast<std::uint8_t>(crc & 0xFFU));
+    request.push_back(static_cast<std::uint8_t>(crc >> 8U));
+    master.send(request);
+    return master.receive();
+  };
+
+  const std::vector<std::uint8_t> added = read_of(11);
+  ASSERT_EQ(added.size(), 9U);
+  EXPECT_EQ(std::vector<std::uint8_t>(added.begin(), added.begin() + 7),
+            (std::vector<std::uint8_t>{11, 0x04, 4, 0x00, 0x01, 0x00, 0x02}));
+  EXPECT_EQ(sent_crc(added), computed_crc(added));
+  EXPECT_EQ(read_of(kSlave), frame("reply_input_16_2"));
+  EXPECT_TRUE(read_of(12).empty());
+}
+
+TEST_F(SimulatedSlaveTest, RefusesAReadPastTheLastRegister) {
+  const Master master(slave_);
+  slave_.set_input_registers(65535, {1});
+  slave_.set_input_registers(0, {2});
+  std::vector<std::uint8_t> request{kSlave, 0x04, 0xFF, 0xFF, 0x00, 0x02};
+  const std::uint16_t crc = testing_support::crc16_modbus(request);
+  request.push_back(static_cast<std::uint8_t>(crc & 0xFFU));
+  request.push_back(static_cast<std::uint8_t>(crc >> 8U));
+
+  master.send(request);
+
+  const std::vector<std::uint8_t> reply = master.receive();
+  ASSERT_EQ(reply.size(), 5U);
+  EXPECT_EQ(reply.at(1), 0x84U);
+  EXPECT_EQ(reply.at(2), 0x02U);
+}
+
+// A request longer than the eight bytes the slave reads gets no reply, and the
+// next one is read from its first byte.
+TEST_F(SimulatedSlaveTest, ReadsTheNextRequestAfterALongerOne) {
+  const Master master(slave_);
+  master.send({kSlave, 0x10, 0x00, 0x10, 0x00, 0x01, 0x02, 0x00, 0x07, 0x00, 0x00});
+  EXPECT_TRUE(master.receive().empty());
+
+  master.send(frame("request_input_16_2"));
+
+  EXPECT_EQ(master.receive(), frame("reply_input_16_2"));
+}

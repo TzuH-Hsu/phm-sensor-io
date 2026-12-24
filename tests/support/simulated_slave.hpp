@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// A simulated Modbus RTU slave for the unit tests. Test code, not installed.
+// A simulated Modbus RTU slave for the unit tests and the standalone simulator
+// (tests/simulator/). Test code, not installed.
 //
 // It opens a pseudo-terminal pair and serves the master side from its own
 // thread; device() is the other side's path, which a test puts in
@@ -14,6 +15,9 @@
 // that was never set gets exception 0x02 (illegal data address), another
 // function exception 0x01. A request with a bad CRC or for another slave
 // address gets no reply, as on a real bus. Every request frame is recorded.
+//
+// add_slave() puts further slaves, each with registers of its own, on the same
+// line. Faults are not per slave: they apply to the next requests answered.
 #pragma once
 
 #include <array>
@@ -49,6 +53,14 @@ class SimulatedSlave {
 
   void set_input_registers(std::uint16_t first, std::vector<std::uint16_t> words);
   void set_holding_registers(std::uint16_t first, std::vector<std::uint16_t> words);
+
+  // Also answers requests addressed to `address`.
+  void add_slave(std::uint8_t address);
+  // The registers of a slave added with add_slave().
+  void set_input_registers(std::uint8_t address, std::uint16_t first,
+                           const std::vector<std::uint16_t>& words);
+  void set_holding_registers(std::uint8_t address, std::uint16_t first,
+                             const std::vector<std::uint16_t>& words);
 
   // Faults for the next `count` requests addressed to this slave; after them
   // the slave answers normally. Several faults can apply to one reply.
@@ -88,12 +100,17 @@ class SimulatedSlave {
   // slave, function, first (2), count (2), CRC (2): every 0x03 and 0x04 request.
   using Request = std::array<std::uint8_t, 8>;
 
+  struct Registers {
+    std::map<std::uint16_t, std::uint16_t> holding;
+    std::map<std::uint16_t, std::uint16_t> input;
+  };
+
   void serve();
   void handle(const Request& request, std::chrono::steady_clock::time_point received);
   // The reply to `request` with the pending faults applied; empty for none.
   std::vector<std::uint8_t> reply_to(const Request& request);
-  std::vector<std::uint8_t> read_reply(std::uint8_t function, std::uint16_t first,
-                                       std::uint16_t count) const;
+  std::vector<std::uint8_t> read_reply(std::uint8_t slave, std::uint8_t function,
+                                       std::uint16_t first, std::uint16_t count) const;
   void write_all(std::span<const std::uint8_t> bytes) const;
 
   const std::uint8_t address_;
@@ -104,6 +121,7 @@ class SimulatedSlave {
   mutable std::mutex mutex_;
   std::map<std::uint16_t, std::uint16_t> holding_;
   std::map<std::uint16_t, std::uint16_t> input_;
+  std::map<std::uint8_t, Registers> added_;  // the slaves of add_slave()
   std::size_t silent_ = 0;
   std::size_t corrupt_crc_ = 0;
   Pending<std::uint8_t> address_override_;

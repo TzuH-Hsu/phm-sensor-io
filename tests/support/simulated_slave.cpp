@@ -28,7 +28,10 @@ constexpr std::uint8_t kIllegalFunction = 0x01;
 constexpr std::uint8_t kIllegalDataAddress = 0x02;
 constexpr std::size_t kRequestLength = 8;
 constexpr std::uint16_t kMaxReadCount = 125;
+constexpr std::uint32_t kRegisterCount = 65536;
 constexpr int kPollIntervalMs = 5;
+// Bytes of an unfinished request are dropped when nothing follows for this long.
+constexpr std::chrono::milliseconds kFrameGap{20};
 
 [[noreturn]] void fail(const std::string& what) {
   throw std::system_error(errno, std::generic_category(), what);
@@ -110,6 +113,14 @@ SimulatedSlave::SimulatedSlave(std::uint8_t slave_address)
   tcgetattr(slave_fd_, &settings);
   cfmakeraw(&settings);
   tcsetattr(slave_fd_, TCSANOW, &settings);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+  if (fcntl(master_fd_, F_SETFL, O_RDWR | O_NONBLOCK) == -1) {
+    const int error = errno;
+    close(slave_fd_);
+    close(master_fd_);
+    errno = error;
+    fail("non-blocking pseudo-terminal");
+  }
   thread_ = std::thread([this] { serve(); });
 }
 
@@ -139,6 +150,31 @@ void SimulatedSlave::set_holding_registers(std::uint16_t first, std::vector<std:
   auto address = first;
   for (const std::uint16_t word : words) {
     holding_[address++] = word;
+  }
+}
+
+void SimulatedSlave::add_slave(std::uint8_t address) {
+  const std::scoped_lock lock(mutex_);
+  added_.try_emplace(address);
+}
+
+void SimulatedSlave::set_input_registers(std::uint8_t address, std::uint16_t first,
+                                         const std::vector<std::uint16_t>& words) {
+  const std::scoped_lock lock(mutex_);
+  auto& registers = added_.at(address).input;
+  auto at = first;
+  for (const std::uint16_t word : words) {
+    registers[at++] = word;
+  }
+}
+
+void SimulatedSlave::set_holding_registers(std::uint8_t address, std::uint16_t first,
+                                           const std::vector<std::uint16_t>& words) {
+  const std::scoped_lock lock(mutex_);
+  auto& registers = added_.at(address).holding;
+  auto at = first;
+  for (const std::uint16_t word : words) {
+    registers[at++] = word;
   }
 }
 
@@ -200,6 +236,7 @@ std::vector<SimulatedSlave::FrameTimes> SimulatedSlave::request_times() const {
 void SimulatedSlave::serve() {
   std::vector<std::uint8_t> pending;
   std::array<std::uint8_t, 256> buffer{};
+  std::chrono::steady_clock::time_point last_arrival{};
   while (!stop_) {
     pollfd poll_fd{.fd = master_fd_, .events = POLLIN, .revents = 0};
     if (poll(&poll_fd, 1, kPollIntervalMs) <= 0 ||
@@ -211,6 +248,12 @@ void SimulatedSlave::serve() {
       continue;
     }
     const auto arrived = std::chrono::steady_clock::now();
+    // The rest of a longer request, or of a cut one, would otherwise shift every
+    // later request.
+    if (arrived - last_arrival > kFrameGap) {
+      pending.clear();
+    }
+    last_arrival = arrived;
     const auto received = std::span(buffer).first(static_cast<std::size_t>(length));
     pending.insert(pending.end(), received.begin(), received.end());
     while (pending.size() >= kRequestLength) {
@@ -258,13 +301,13 @@ std::vector<std::uint8_t> SimulatedSlave::reply_to(const Request& request) {
   const auto [slave, function, first_high, first_low, count_high, count_low, crc_low, crc_high] =
       request;
   if (crc16_modbus(std::span(request).first(kRequestLength - 2)) != word_of(crc_high, crc_low) ||
-      slave != address_ || take(silent_)) {
+      (slave != address_ && !added_.contains(slave)) || take(silent_)) {
     return {};
   }
   std::vector<std::uint8_t> reply =
-      take(exception_)
-          ? exception_reply(address_, function, exception_.value)
-          : read_reply(function, word_of(first_high, first_low), word_of(count_high, count_low));
+      take(exception_) ? exception_reply(slave, function, exception_.value)
+                       : read_reply(slave, function, word_of(first_high, first_low),
+                                    word_of(count_high, count_low));
   if (take(address_override_)) {
     reply.at(0) = address_override_.value;
   }
@@ -282,24 +325,26 @@ std::vector<std::uint8_t> SimulatedSlave::reply_to(const Request& request) {
   return reply;
 }
 
-std::vector<std::uint8_t> SimulatedSlave::read_reply(std::uint8_t function, std::uint16_t first,
+std::vector<std::uint8_t> SimulatedSlave::read_reply(std::uint8_t slave, std::uint8_t function,
+                                                     std::uint16_t first,
                                                      std::uint16_t count) const {
+  const Registers* added = slave == address_ ? nullptr : &added_.at(slave);
   const std::map<std::uint16_t, std::uint16_t>* registers = nullptr;
   if (function == kReadHoldingRegisters) {
-    registers = &holding_;
+    registers = added != nullptr ? &added->holding : &holding_;
   } else if (function == kReadInputRegisters) {
-    registers = &input_;
+    registers = added != nullptr ? &added->input : &input_;
   } else {
-    return exception_reply(address_, function, kIllegalFunction);
+    return exception_reply(slave, function, kIllegalFunction);
   }
-  if (count == 0 || count > kMaxReadCount) {
-    return exception_reply(address_, function, kIllegalDataAddress);
+  if (count == 0 || count > kMaxReadCount || std::uint32_t{first} + count > kRegisterCount) {
+    return exception_reply(slave, function, kIllegalDataAddress);
   }
-  std::vector<std::uint8_t> reply{address_, function, static_cast<std::uint8_t>(count * 2)};
+  std::vector<std::uint8_t> reply{slave, function, static_cast<std::uint8_t>(count * 2)};
   for (std::uint32_t address = first; address < std::uint32_t{first} + count; ++address) {
     const auto found = registers->find(static_cast<std::uint16_t>(address));
     if (found == registers->end()) {
-      return exception_reply(address_, function, kIllegalDataAddress);
+      return exception_reply(slave, function, kIllegalDataAddress);
     }
     reply.push_back(static_cast<std::uint8_t>(found->second >> 8U));
     reply.push_back(static_cast<std::uint8_t>(found->second & 0xFFU));
@@ -308,12 +353,17 @@ std::vector<std::uint8_t> SimulatedSlave::read_reply(std::uint8_t function, std:
 }
 
 void SimulatedSlave::write_all(std::span<const std::uint8_t> bytes) const {
-  while (!bytes.empty()) {
+  // The master side does not block: a peer that reads nothing must not keep the
+  // destructor waiting.
+  while (!bytes.empty() && !stop_) {
     const ssize_t written = ::write(master_fd_, bytes.data(), bytes.size());
-    if (written <= 0) {
+    if (written > 0) {
+      bytes = bytes.subspan(static_cast<std::size_t>(written));
+    } else if (written < 0 && (errno == EAGAIN || errno == EINTR)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } else {
       return;
     }
-    bytes = bytes.subspan(static_cast<std::size_t>(written));
   }
 }
 
