@@ -72,6 +72,17 @@ phm_sensor_io_add_unit_test(sensor_bus_test
   LIBS phm_sensor_io::phm_sensor_io phm_sensor_io_test_support
 )
 
+# simulator_test runs the simulator as a process of its own.
+if(TARGET phm_sensor_io_simulator)
+  phm_sensor_io_add_unit_test(simulator_test
+    SOURCES unit/simulator_test.cpp
+    LIBS phm_sensor_io::phm_sensor_io phm_sensor_io_test_support
+  )
+  target_compile_definitions(simulator_test
+    PRIVATE PHM_SENSOR_IO_SIMULATOR="$<TARGET_FILE:phm_sensor_io_simulator>")
+  add_dependencies(simulator_test phm_sensor_io_simulator)
+endif()
+
 # The binary that holds the Modbus RTU transport must load libmodbus as a
 # shared library (readelf -d: NEEDED libmodbus.so.N; otool -L on macOS) and
 # contain none of its code. That binary is sensor_bus_test when the library is
