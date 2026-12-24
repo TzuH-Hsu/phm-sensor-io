@@ -45,7 +45,10 @@ std::optional<std::filesystem::path> resolve_device(const PortConfig& port) {
 }
 
 bool is_enumeration_order_path(const std::filesystem::path& device) {
-  const auto normalized = device.lexically_normal();
+  auto normalized = device.lexically_normal();
+  if (!normalized.has_filename()) {
+    normalized = normalized.parent_path();  // "/dev/ttyUSB0/" names the same node
+  }
   if (normalized.parent_path() != "/dev") {
     return false;
   }
