@@ -123,20 +123,24 @@ clean: ## Remove the build trees (build/) and nothing else
 # project does, then runs the consumer program. The consumer searches only
 # CMAKE_PREFIX_PATH (PHM_SENSOR_IO_CONSUMER_PREFIX_PATH_ONLY), so a copy
 # installed elsewhere on the machine can neither make the check pass nor hide
-# a failure. It then checks the two configure failures a consumer meets: no
-# CMAKE_PREFIX_PATH, and a request for another major version. Not part of
-# `test`: CI runs it as a step of its own.
+# a failure. It then checks the configure failures a consumer meets: no
+# CMAKE_PREFIX_PATH, a request for another major version and, before 1.0, a
+# request for the previous minor version. Last, tests/check_shared_library.sh
+# builds the shared library and checks its SONAME and what the dynamic loader
+# accepts. Not part of `test`: CI runs it as a step of its own.
 INSTALL_TEST_DIR := build/install-test
 INSTALL_TEST_PREFIX := $(CURDIR)/$(INSTALL_TEST_DIR)/prefix
 CONSUMER_CONFIGURE := cmake -S tests/consumer -G Ninja -DPHM_SENSOR_IO_CONSUMER_PREFIX_PATH_ONLY=ON
-PROJECT_VERSION_MAJOR = $(shell sed -n 's/^project.phm_sensor_io VERSION \([0-9][0-9]*\)\..*/\1/p' CMakeLists.txt)
+PROJECT_VERSION = $(shell sed -n 's/^project.phm_sensor_io VERSION \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\) .*/\1/p' CMakeLists.txt)
+PROJECT_VERSION_MAJOR = $(word 1,$(subst ., ,$(PROJECT_VERSION)))
+PROJECT_VERSION_MINOR = $(word 2,$(subst ., ,$(PROJECT_VERSION)))
 
 test-install: build ## Install build/dev into a prefix under build/ and build tests/consumer against it
 	@test -n "$(PROJECT_VERSION_MAJOR)" || { echo 'test-install: no project(phm_sensor_io VERSION ...) in CMakeLists.txt'; exit 1; }
 	rm -rf $(INSTALL_TEST_DIR)
 	cmake --install build/dev --prefix $(INSTALL_TEST_PREFIX)
 	$(CONSUMER_CONFIGURE) -B $(INSTALL_TEST_DIR)/consumer \
-		-DCMAKE_PREFIX_PATH=$(INSTALL_TEST_PREFIX) -DPHM_SENSOR_IO_CONSUMER_VERSION=$(PROJECT_VERSION_MAJOR)
+		-DCMAKE_PREFIX_PATH=$(INSTALL_TEST_PREFIX) -DPHM_SENSOR_IO_CONSUMER_VERSION=$(PROJECT_VERSION_MAJOR).$(PROJECT_VERSION_MINOR)
 	cmake --build $(INSTALL_TEST_DIR)/consumer
 	$(INSTALL_TEST_DIR)/consumer/consumer
 	@echo "test-install: expect find_package() to fail without CMAKE_PREFIX_PATH"
@@ -153,7 +157,17 @@ test-install: build ## Install build/dev into a prefix under build/ and build te
 		cat $(INSTALL_TEST_DIR)/other-major.log; echo "test-install: find_package() accepted major version $$other_major"; exit 1; fi; \
 	grep -F "compatible with requested version \"$$other_major\"" $(INSTALL_TEST_DIR)/other-major.log \
 		|| { cat $(INSTALL_TEST_DIR)/other-major.log; exit 1; }
-	@echo "test-install: the installed package works and both failures are reported"
+	@if [ "$(PROJECT_VERSION_MAJOR)" -ne 0 ] || [ "$(PROJECT_VERSION_MINOR)" -eq 0 ]; then exit 0; fi; \
+	previous_minor=0.$$(( $(PROJECT_VERSION_MINOR) - 1 )); \
+	echo "test-install: expect find_package() to refuse minor version $$previous_minor"; \
+	if $(CONSUMER_CONFIGURE) -B $(INSTALL_TEST_DIR)/previous-minor \
+		-DCMAKE_PREFIX_PATH=$(INSTALL_TEST_PREFIX) -DPHM_SENSOR_IO_CONSUMER_VERSION=$$previous_minor \
+		> $(INSTALL_TEST_DIR)/previous-minor.log 2>&1; then \
+		cat $(INSTALL_TEST_DIR)/previous-minor.log; echo "test-install: find_package() accepted minor version $$previous_minor"; exit 1; fi; \
+	grep -F "compatible with requested version \"$$previous_minor\"" $(INSTALL_TEST_DIR)/previous-minor.log \
+		|| { cat $(INSTALL_TEST_DIR)/previous-minor.log; exit 1; }
+	tests/check_shared_library.sh $(PROJECT_VERSION) $(INSTALL_TEST_DIR)/shared
+	@echo "test-install: the installed package works, static and shared, and every refusal is reported"
 
 lint-cpp: configure ## Check C++ formatting (clang-format) and static analysis (clang-tidy)
 	@test -n "$(CLANG_FORMAT)" || { echo '$(LLVM_HINT)'; exit 1; }
