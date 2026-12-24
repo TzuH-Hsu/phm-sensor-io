@@ -224,6 +224,34 @@ TEST(SensorBusPorts, HoldsTheOpenNodeUntilIoErrorThenResolvesOnEachRead) {
   expect_values(bus->read("point-1"), 40.0, 4.0);
 }
 
+TEST(SensorBusPorts, ReopensTheSameLineAfterIoError) {
+  FakeDeviceTree tree(fixture_path("port_resolution/tree.json"));
+  auto original = std::make_unique<SimulatedSlave>(kSlave);
+  original->set_input_registers(16, {0x00FA, 0xFF38});
+  tree.link(kPathA, original->device());
+  const auto before = sio::detail::device_identity(original->device());
+
+  sio::BusConfig config;
+  add_port(config, "1", tree.root() / kPathA);
+  auto bus = sio::SensorBus::create(config);
+  ASSERT_TRUE(bus);
+  expect_values(bus->read("point-1"), 125.0, -50.0);
+
+  original.reset();
+  expect_io_error(bus->read("point-1"));
+
+  // A pseudo-terminal made now gets the freed number back, as a re-plugged
+  // adapter gets its device number back.
+  SimulatedSlave again(kSlave);
+  again.set_input_registers(16, {80, 16});
+  const auto after = sio::detail::device_identity(again.device());
+  if (!before || !after || before->line() != after->line()) {
+    GTEST_SKIP() << "the pseudo-terminal number was not reused";
+  }
+  tree.link(kPathA, again.device());
+  expect_values(bus->read("point-1"), 40.0, 4.0);
+}
+
 TEST(SensorBusPorts, RejectsRuntimeAliasesAndOpensTheCurrentNodeOnALaterRead) {
   FakeDeviceTree tree(fixture_path("port_resolution/tree.json"));
   SimulatedSlave first(kSlave);
