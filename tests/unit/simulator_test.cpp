@@ -72,9 +72,9 @@ class Simulator {
     }
     posix_spawn_file_actions_t actions{};
     posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
-    posix_spawn_file_actions_adddup2(&actions, err[1], STDERR_FILENO);
-    for (const int fd : {out[0], out[1], err[0], err[1]}) {
+    posix_spawn_file_actions_adddup2(&actions, out.at(1), STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, err.at(1), STDERR_FILENO);
+    for (const int fd : {out.at(0), out.at(1), err.at(0), err.at(1)}) {
       posix_spawn_file_actions_addclose(&actions, fd);
     }
     arguments.insert(arguments.begin(), PHM_SENSOR_IO_SIMULATOR);
@@ -84,12 +84,12 @@ class Simulator {
       argv.push_back(argument.data());
     }
     argv.push_back(nullptr);
-    const int spawned = posix_spawn(&pid_, argv[0], &actions, nullptr, argv.data(), environ);
+    const int spawned = posix_spawn(&pid_, argv.front(), &actions, nullptr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&actions);
-    close(out[1]);
-    close(err[1]);
-    out_ = out[0];
-    err_ = err[0];
+    close(out.at(1));
+    close(err.at(1));
+    out_ = out.at(0);
+    err_ = err.at(0);
     if (spawned != 0) {
       throw std::runtime_error("posix_spawn");
     }
@@ -242,8 +242,8 @@ TEST(SimulatorTest, ReadyLineIsPrintedBeforeTheFirstReply) {
   tcsetattr(fd, TCSANOW, &settings);
   std::array<std::uint8_t, 8> request{1, 0x04, 0, 16, 0, 1, 0, 0};
   const std::uint16_t crc = crc16_modbus(std::span(request).first(6));
-  request[6] = static_cast<std::uint8_t>(crc & 0xFFU);
-  request[7] = static_cast<std::uint8_t>(crc >> 8U);
+  request.at(6) = static_cast<std::uint8_t>(crc & 0xFFU);
+  request.at(7) = static_cast<std::uint8_t>(crc >> 8U);
   ASSERT_EQ(write(fd, request.data(), request.size()), 8);
   pollfd poll_fd{.fd = fd, .events = POLLIN, .revents = 0};
   const int replied = poll(&poll_fd, 1, 5000);
@@ -294,8 +294,8 @@ TEST(SimulatorTest, SigtermEndsItWhileNobodyReadsTheReplies) {
   tcsetattr(fd, TCSANOW, &settings);
   std::array<std::uint8_t, 8> request{1, 0x04, 0, 0, 0, 125, 0, 0};
   const std::uint16_t crc = crc16_modbus(std::span(request).first(6));
-  request[6] = static_cast<std::uint8_t>(crc & 0xFFU);
-  request[7] = static_cast<std::uint8_t>(crc >> 8U);
+  request.at(6) = static_cast<std::uint8_t>(crc & 0xFFU);
+  request.at(7) = static_cast<std::uint8_t>(crc >> 8U);
   // 255 bytes of reply each: far more than a pseudo-terminal holds.
   for (int i = 0; i < 500; ++i) {
     static_cast<void>(write(fd, request.data(), request.size()));

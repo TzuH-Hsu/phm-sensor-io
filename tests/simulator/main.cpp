@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 #include "scenario.hpp"
 #include "simulated_slave.hpp"
@@ -35,13 +36,14 @@ struct Arguments {
 };
 
 std::optional<Arguments> parse_arguments(std::span<char* const> words) {
+  const std::vector<std::string_view> all(words.begin(), words.end());
   Arguments arguments;
-  for (std::size_t i = 0; i + 1 < words.size(); i += 2) {
-    const std::string_view option = words[i];
+  for (std::size_t i = 0; i + 1 < all.size(); i += 2) {
+    const std::string_view option = all.at(i);
     if (option == "--scenario") {
-      arguments.scenario = words[i + 1];
+      arguments.scenario = all.at(i + 1);
     } else if (option == "--link") {
-      arguments.link = words[i + 1];
+      arguments.link = all.at(i + 1);
     } else {
       return std::nullopt;
     }
