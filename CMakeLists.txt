@@ -20,6 +20,10 @@ option(PHM_SENSOR_IO_SANITIZE "Build with AddressSanitizer and UndefinedBehavior
 # that adds the library with add_subdirectory() or FetchContent gets neither
 # the tests nor their GoogleTest download.
 option(PHM_SENSOR_IO_BUILD_TESTS "Build the unit tests" ${PROJECT_IS_TOP_LEVEL})
+# The standalone Modbus RTU simulator (docs/simulator.md). Never installed; a
+# project that builds this library from source turns it on to test against it.
+option(PHM_SENSOR_IO_BUILD_SIMULATOR "Build the standalone Modbus RTU simulator"
+  ${PHM_SENSOR_IO_BUILD_TESTS})
 # The library is static or shared as BUILD_SHARED_LIBS selects.
 option(BUILD_SHARED_LIBS "Build the library as a shared library" OFF)
 
@@ -30,6 +34,11 @@ include(Sanitizers)
 include(Dependencies)
 
 add_subdirectory(src)
+
+# Before the tests, which run it.
+if(PHM_SENSOR_IO_BUILD_SIMULATOR)
+  add_subdirectory(tests/simulator)
+endif()
 
 if(PHM_SENSOR_IO_BUILD_TESTS)
   enable_testing()

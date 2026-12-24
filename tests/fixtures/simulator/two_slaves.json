@@ -1,0 +1,14 @@
+{
+  "format_version": 1,
+  "slaves": [
+    {
+      "address": 1,
+      "input_registers": [{ "register": 16, "words": [250, 65336] }]
+    },
+    {
+      "address": 2,
+      "input_registers": [{ "register": 16, "words": [500] }],
+      "holding_registers": [{ "register": 0, "words": [7, 8] }]
+    }
+  ]
+}

@@ -100,6 +100,7 @@ apt-get, under the same `ALLOW_LOCAL_INSTALL=1` rule.
 | `src/` | Library sources and private headers; CMake target `phm_sensor_io`, alias `phm_sensor_io::phm_sensor_io` |
 | `tests/unit/` | GoogleTest unit tests, one executable per test file |
 | `tests/support/` | Test support, not installed: the simulated Modbus RTU slave (a pseudo-terminal pair served by its own thread) and access to the fixtures |
+| `tests/simulator/` | The simulated slave as a standalone process driven by a scenario file ([simulator.md](simulator.md)); not installed |
 | `tests/fixtures/` | Configuration documents and Modbus RTU frames the tests read; every value in them is invented |
 | `tests/consumer/` | A separate CMake project that builds against the installed package (`make test-install`) |
 | `cmake/` | Warning flags, sanitizer flags, the dependencies (libmodbus through pkg-config, the pinned nlohmann/json and GoogleTest) and the template of the installed package configuration file |
