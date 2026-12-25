@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/TzuH-Hsu/phm-sensor-io/compare/v0.3.1...v0.4.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* resolve stable serial port names ([#90](https://github.com/TzuH-Hsu/phm-sensor-io/issues/90))
+
+### Features
+
+* name the 0.x minor version in the shared library's SONAME ([#106](https://github.com/TzuH-Hsu/phm-sensor-io/issues/106)) ([5965409](https://github.com/TzuH-Hsu/phm-sensor-io/commit/59654092d89e4f4a057d48d848db93f691269c6e))
+* resolve stable serial port names ([#90](https://github.com/TzuH-Hsu/phm-sensor-io/issues/90)) ([820e0ec](https://github.com/TzuH-Hsu/phm-sensor-io/commit/820e0eca4d102582f88102ffaa928760603989b6))
+
 ## [0.3.1](https://github.com/TzuH-Hsu/phm-sensor-io/compare/v0.3.0...v0.3.1) (2026-12-08)
 
 
