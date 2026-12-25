@@ -77,6 +77,14 @@ class SimulatedSlave {
   // delay is spent on the serving thread, so a request that arrives meanwhile
   // is read only after the late reply has been written.
   void reply_late(std::chrono::milliseconds delay, std::size_t count);
+  // Sends only the first `length` bytes of the next `count` replies.
+  void truncate_reply(std::size_t length, std::size_t count);
+  // Sends the next `count` replies in pieces of `piece` bytes, one every
+  // `interval`, the first at once.
+  void send_in_pieces(std::size_t piece, std::chrono::microseconds interval, std::size_t count);
+  // Puts a byte that belongs to no reply on the line every millisecond until
+  // `stop` returns true. Runs on the caller's thread.
+  void send_noise_until(const std::function<bool()>& stop) const;
   // Holds every reply until `release` returns true (for the concurrency test of #57).
   void hold_replies_until(std::function<bool()> release);
 
@@ -112,6 +120,11 @@ class SimulatedSlave {
   // The reply to a 0x06 request, which is carried out.
   std::vector<std::uint8_t> write_reply(std::uint16_t address, std::uint16_t value);
   void write_all(std::span<const std::uint8_t> bytes) const;
+  struct Pieces {
+    std::size_t length = 0;
+    std::chrono::microseconds interval{0};
+  };
+  void write_pieces(std::span<const std::uint8_t> bytes, const Pieces& pieces) const;
 
   int master_fd_ = -1;
   int slave_fd_ = -1;  // held open so the master side never sees a hang-up
@@ -136,6 +149,8 @@ class SimulatedSlave {
   Pending<std::uint8_t> byte_count_override_;
   Pending<std::uint8_t> exception_;
   Pending<std::chrono::milliseconds> late_;
+  Pending<std::size_t> truncated_;
+  Pending<Pieces> pieces_;
   std::function<bool()> release_;
   std::vector<std::vector<std::uint8_t>> frames_;
   std::vector<FrameTimes> times_;
