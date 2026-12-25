@@ -1,0 +1,15 @@
+[
+  { "format": "decimal", "words": ["0102"], "expected": "258" },
+  { "format": "decimal", "words": ["0001", "0002"], "expected": "65538" },
+  { "format": "decimal", "words": ["0000"], "expected": "0" },
+  { "format": "decimal", "words": ["FFFF", "FFFF"], "expected": "4294967295" },
+  { "format": "hex", "words": ["0102"], "expected": "0102" },
+  { "format": "hex", "words": ["ABCD", "0001"], "expected": "abcd0001" },
+  { "format": "dotted_bytes", "words": ["0102"], "expected": "1.2" },
+  { "format": "dotted_bytes", "words": ["0102", "0304"], "expected": "1.2.3.4" },
+  { "format": "ascii", "words": ["4142", "2D31", "0000", "2020"], "expected": "AB-1" },
+  { "format": "ascii", "words": ["0000"], "expected": "" },
+  { "format": "ascii", "words": ["4101"], "expected": null },
+  { "format": "ascii", "words": ["4100", "4220"], "expected": null },
+  { "format": "ascii", "words": ["207E", "2020"], "expected": " ~" }
+]

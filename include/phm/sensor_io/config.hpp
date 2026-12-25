@@ -72,6 +72,17 @@ struct ValueConfig {
                                                  // min <= max when both are set
 };
 
+enum class IdentificationFormat : std::uint8_t { decimal, hex, dotted_bytes, ascii };
+
+// The optional "identification" object. Invalid fields report ConfigError
+// with a JSON Pointer such as "/points/0/identification/count".
+struct IdentificationConfig {
+  std::optional<ReadFunction> function;  // empty uses the point's function
+  std::uint16_t register_address = 0;    // JSON key "register", required, zero-based
+  std::uint8_t count = 1;                // 1-125, or 1-2 for decimal
+  IdentificationFormat format = IdentificationFormat::hex;  // required in JSON
+};
+
 // One point: the values read from one slave in one request, which covers the
 // lowest to the highest register the values use.
 struct PointConfig {
@@ -80,6 +91,7 @@ struct PointConfig {
   std::uint8_t slave_address = 0;  // 1-247 (0 is broadcast)
   ReadFunction function = ReadFunction::read_holding_registers;  // required in JSON
   std::vector<ValueConfig> values;                               // at least 1; register span 1-125
+  std::optional<IdentificationConfig> identification = std::nullopt;
 };
 
 // The whole configuration. The bus is always Modbus RTU ("bus": "modbus_rtu").
