@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// One Modbus RTU serial line: open, read registers with retries, close.
+// One Modbus RTU serial line: open, read registers with retries, write one
+// register, close.
 // Private. Only modbus_rtu_port.cpp includes <modbus.h>; this header names no
 // libmodbus type.
 #pragma once
@@ -18,13 +19,13 @@ namespace phm::sensor_io::detail {
 
 class DeviceIdentity;
 
-// The outcome of one read: the last attempt's fault and, when it is
-// Fault::none, the registers read.
+// The outcome of one read or write: the last attempt's fault and, for a read
+// when it is Fault::none, the registers read.
 struct Exchange {
   Fault fault = Fault::none;
   std::optional<std::uint8_t> exception_code;  // set only for Fault::exception_response
   std::uint8_t attempts = 0;                   // request frames sent
-  std::vector<std::uint16_t> words;            // `count` registers from `first`
+  std::vector<std::uint16_t> words;            // a read's `count` registers from `first`
 };
 
 // One serial line. Not thread-safe: SensorBus holds the port's lock around
@@ -54,6 +55,15 @@ class ModbusRtuPort {
   // and io_error are not retried. The caller closes the device on io_error.
   [[nodiscard]] Exchange read_registers(std::uint8_t slave, ReadFunction function,
                                         std::uint16_t first, std::uint16_t count);
+
+  // Writes `value` into the holding register `register_address` of `slave`
+  // with Write Single Register (0x06) on an open device, waiting for the line
+  // as read_registers() does. Sends one request whatever the port's retries
+  // are: a write whose reply was lost may have been carried out. A valid reply
+  // repeats the request; anything else with a valid CRC, except an exception
+  // response, is malformed_reply. The caller closes the device on io_error.
+  [[nodiscard]] Exchange write_register(std::uint8_t slave, std::uint16_t register_address,
+                                        std::uint16_t value);
 
  private:
   struct State;

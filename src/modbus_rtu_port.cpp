@@ -40,6 +40,7 @@ namespace phm::sensor_io::detail {
 
 namespace {
 
+constexpr std::uint8_t kWriteSingleRegister = 0x06;
 constexpr std::uint8_t kExceptionBit = 0x80;
 constexpr std::size_t kCrcLength = 2;
 // slave, function, byte count
@@ -111,9 +112,26 @@ std::vector<std::uint16_t> words_of(std::span<const std::uint8_t> data) {
   return words;
 }
 
-// Checks a reply whose CRC libmodbus has verified and takes its registers.
-Attempt parse_reply(std::span<const std::uint8_t> reply, std::uint8_t slave, std::uint8_t function,
-                    std::uint16_t count) {
+// A request before its CRC: slave, function, register address, then the number
+// of registers to read or the value to write, high bytes first.
+using Request = std::array<std::uint8_t, 6>;
+
+Request make_request(std::uint8_t slave, std::uint8_t function, std::uint16_t register_address,
+                     std::uint16_t count_or_value) {
+  return {
+      slave,
+      function,
+      static_cast<std::uint8_t>(register_address >> 8U),
+      static_cast<std::uint8_t>(register_address & 0xFFU),
+      static_cast<std::uint8_t>(count_or_value >> 8U),
+      static_cast<std::uint8_t>(count_or_value & 0xFFU),
+  };
+}
+
+// Checks the reply to `request`, whose CRC libmodbus has verified, and takes
+// its registers when the request was a read.
+Attempt parse_reply(std::span<const std::uint8_t> reply, const Request& request) {
+  const auto [slave, function, address_high, address_low, count_high, count_low] = request;
   Attempt attempt{.sent = true, .fault = Fault::malformed_reply, .exception_code = {}, .words = {}};
   if (reply.size() < kExceptionReplyLength) {
     return attempt;  // also a reply from another slave address, which libmodbus reports as empty
@@ -131,7 +149,15 @@ Attempt parse_reply(std::span<const std::uint8_t> reply, std::uint8_t slave, std
     }
     return attempt;
   }
-  const std::size_t byte_count = std::size_t{count} * 2;
+  if (function == kWriteSingleRegister) {
+    // The reply to a write repeats the request.
+    if (reply.size() == request.size() + kCrcLength &&
+        std::ranges::equal(reply.first(request.size()), request)) {
+      attempt.fault = Fault::none;
+    }
+    return attempt;
+  }
+  const std::size_t byte_count = ((std::size_t{count_high} << 8U) | count_low) * 2;
   if (reply_function != function || third != byte_count ||
       reply.size() != kReplyHeaderLength + byte_count + kCrcLength) {
     return attempt;
@@ -142,20 +168,10 @@ Attempt parse_reply(std::span<const std::uint8_t> reply, std::uint8_t slave, std
 }
 
 // One request frame on an open context and its reply.
-Attempt transact(modbus_t* context, std::uint8_t slave, ReadFunction function, std::uint16_t first,
-                 std::uint16_t count) {
-  const auto code = static_cast<std::uint8_t>(function);
-  if (modbus_set_slave(context, slave) == -1) {
+Attempt transact(modbus_t* context, const Request& request) {
+  if (modbus_set_slave(context, request.front()) == -1) {
     return Attempt{.sent = false, .fault = Fault::io_error, .exception_code = {}, .words = {}};
   }
-  const std::array<std::uint8_t, 6> request{
-      slave,
-      code,
-      static_cast<std::uint8_t>(first >> 8U),
-      static_cast<std::uint8_t>(first & 0xFFU),
-      static_cast<std::uint8_t>(count >> 8U),
-      static_cast<std::uint8_t>(count & 0xFFU),
-  };
   if (modbus_send_raw_request(context, request.data(), static_cast<int>(request.size())) == -1) {
     return Attempt{.sent = false, .fault = Fault::io_error, .exception_code = {}, .words = {}};
   }
@@ -169,7 +185,7 @@ Attempt transact(modbus_t* context, std::uint8_t slave, ReadFunction function, s
         .words = {},
     };
   }
-  return parse_reply(std::span(reply).first(static_cast<std::size_t>(length)), slave, code, count);
+  return parse_reply(std::span(reply).first(static_cast<std::size_t>(length)), request);
 }
 
 // A context for `config` with its device open, or empty when it cannot be opened.
@@ -250,6 +266,23 @@ void prepare_line(modbus_t* context,
   modbus_flush(context);  // anything that arrived since the last check
 }
 
+// Sends `request` once on the open `context` and adds its outcome to
+// `exchange`. `last_exchange` is the port's state.
+void send_once(const PortConfig& config, const Request& request, modbus_t* context,
+               std::optional<std::chrono::steady_clock::time_point>& last_exchange,
+               Exchange& exchange) {
+  prepare_line(context, last_exchange, inter_frame_silence(config.serial.baud),
+               std::chrono::steady_clock::now() + config.transaction.response_timeout);
+  Attempt attempt = transact(context, request);
+  if (attempt.sent) {
+    ++exchange.attempts;
+    last_exchange = std::chrono::steady_clock::now();
+  }
+  exchange.fault = attempt.fault;
+  exchange.exception_code = attempt.exception_code;
+  exchange.words = std::move(attempt.words);
+}
+
 }  // namespace
 
 struct ModbusRtuPort::State {
@@ -294,24 +327,22 @@ void ModbusRtuPort::close() noexcept {
 Exchange ModbusRtuPort::read_registers(std::uint8_t slave, ReadFunction function,
                                        std::uint16_t first, std::uint16_t count) {
   assert(state_->context);
-  Exchange exchange;
+  const Request request = make_request(slave, static_cast<std::uint8_t>(function), first, count);
   const unsigned max_attempts = 1U + state_->config.transaction.retries;
-  const std::chrono::microseconds silence = inter_frame_silence(state_->config.serial.baud);
-  for (;;) {
-    prepare_line(state_->context.get(), state_->last_exchange, silence,
-                 std::chrono::steady_clock::now() + state_->config.transaction.response_timeout);
-    Attempt attempt = transact(state_->context.get(), slave, function, first, count);
-    if (attempt.sent) {
-      ++exchange.attempts;
-      state_->last_exchange = std::chrono::steady_clock::now();
-    }
-    exchange.fault = attempt.fault;
-    exchange.exception_code = attempt.exception_code;
-    exchange.words = std::move(attempt.words);
-    if (!is_retried(attempt.fault) || exchange.attempts >= max_attempts) {
-      break;
-    }
+  Exchange exchange;
+  send_once(state_->config, request, state_->context.get(), state_->last_exchange, exchange);
+  while (is_retried(exchange.fault) && exchange.attempts < max_attempts) {
+    send_once(state_->config, request, state_->context.get(), state_->last_exchange, exchange);
   }
+  return exchange;
+}
+
+Exchange ModbusRtuPort::write_register(std::uint8_t slave, std::uint16_t register_address,
+                                       std::uint16_t value) {
+  assert(state_->context);
+  Exchange exchange;
+  send_once(state_->config, make_request(slave, kWriteSingleRegister, register_address, value),
+            state_->context.get(), state_->last_exchange, exchange);
   return exchange;
 }
 

@@ -72,6 +72,10 @@ phm_sensor_io_add_unit_test(sensor_bus_test
   SOURCES unit/sensor_bus_test.cpp
   LIBS phm_sensor_io::phm_sensor_io phm_sensor_io_test_support
 )
+phm_sensor_io_add_unit_test(address_change_test
+  SOURCES unit/address_change_test.cpp
+  LIBS phm_sensor_io::phm_sensor_io phm_sensor_io_test_support
+)
 
 # The binary that holds the Modbus RTU transport must load libmodbus as a
 # shared library (readelf -d: NEEDED libmodbus.so.N; otool -L on macOS) and
