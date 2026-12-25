@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -16,6 +17,7 @@
 
 #include "config_rules.hpp"
 #include "decode.hpp"
+#include "port_resolution.hpp"
 
 namespace phm::sensor_io {
 
@@ -113,7 +115,9 @@ Error check_transaction(const TransactionSettings& transaction, const std::strin
   return std::nullopt;
 }
 
-Error check_port(const PortConfig& port, std::set<std::string_view>& names, const std::string& at) {
+Error check_port(const PortConfig& port, std::set<std::string_view>& names,
+                 std::map<std::string_view, std::size_t>& devices, std::size_t index) {
+  const std::string at = "/ports/" + std::to_string(index);
   if (!detail::is_valid_name(port.name, detail::kPortNameMax)) {
     return error_at(at + "/name", detail::name_rule(detail::kPortNameMax));
   }
@@ -122,6 +126,19 @@ Error check_port(const PortConfig& port, std::set<std::string_view>& names, cons
   }
   if (port.device.empty() || !port.device.is_absolute()) {
     return error_at(at + "/device", "must be an absolute path");
+  }
+  if (port.device.native().find('\0') != std::string::npos) {
+    return error_at(at + "/device", "must not contain a NUL byte");
+  }
+  if (detail::is_enumeration_order_path(port.device)) {
+    return error_at(at + "/device",
+                    "enumeration-order device node; configure a /dev/serial/by-path/ or "
+                    "/dev/serial/by-id/ link or a fixed symlink");
+  }
+  const auto [first, inserted] = devices.emplace(port.device.native(), index);
+  if (!inserted) {
+    return error_at(at + "/device",
+                    "same device as /ports/" + std::to_string(first->second) + "/device");
   }
   if (Error error = check_serial(port.serial, at)) {
     return error;
@@ -236,9 +253,10 @@ std::optional<ConfigError> validate(const BusConfig& config) {
     return error_at("/ports", "must have at least 1 port");
   }
   std::set<std::string_view> port_names;
+  std::map<std::string_view, std::size_t> devices;
   std::size_t index = 0;
   for (const PortConfig& port : config.ports) {
-    if (Error error = check_port(port, port_names, "/ports/" + std::to_string(index++))) {
+    if (Error error = check_port(port, port_names, devices, index++)) {
       return error;
     }
   }

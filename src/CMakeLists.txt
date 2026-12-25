@@ -11,6 +11,7 @@ add_library(phm_sensor_io
   config_json.cpp
   decode.cpp
   modbus_rtu_port.cpp
+  port_resolution.cpp
   quality.cpp
   sensor_bus.cpp
 )
