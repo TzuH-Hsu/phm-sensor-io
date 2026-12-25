@@ -11,7 +11,6 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
-#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -182,6 +181,13 @@ void SimulatedSlave::hold_replies_until(std::function<bool()> release) {
   release_ = std::move(release);
 }
 
+void SimulatedSlave::delay_replies(std::chrono::milliseconds delay) {
+  const std::scoped_lock lock(mutex_);
+  reply_delay_ = delay;
+}
+
+std::size_t SimulatedSlave::requests_while_busy() const { return requests_while_busy_.load(); }
+
 std::size_t SimulatedSlave::requests_received() const {
   const std::scoped_lock lock(mutex_);
   return frames_.size();
@@ -198,55 +204,83 @@ std::vector<SimulatedSlave::FrameTimes> SimulatedSlave::request_times() const {
 }
 
 void SimulatedSlave::serve() {
-  std::vector<std::uint8_t> pending;
-  std::array<std::uint8_t, 256> buffer{};
+  RequestInput input;
   while (!stop_) {
-    pollfd poll_fd{.fd = master_fd_, .events = POLLIN, .revents = 0};
-    if (poll(&poll_fd, 1, kPollIntervalMs) <= 0 ||
-        (static_cast<unsigned>(poll_fd.revents) & static_cast<unsigned>(POLLIN)) == 0U) {
-      continue;
+    if (input.complete.empty()) {
+      receive(input, kPollIntervalMs, false);
     }
-    const ssize_t length = ::read(master_fd_, buffer.data(), buffer.size());
-    if (length <= 0) {
-      continue;
-    }
-    const auto arrived = std::chrono::steady_clock::now();
-    const auto received = std::span(buffer).first(static_cast<std::size_t>(length));
-    pending.insert(pending.end(), received.begin(), received.end());
-    while (pending.size() >= kRequestLength) {
-      Request request{};
-      std::copy_n(pending.begin(), kRequestLength, request.begin());
-      pending.erase(pending.begin(), std::next(pending.begin(), kRequestLength));
-      handle(request, arrived);
+    if (!input.complete.empty()) {
+      const auto request = input.complete.front();
+      input.complete.pop_front();
+      handle(request, input);
     }
   }
 }
 
-void SimulatedSlave::handle(const Request& request,
-                            std::chrono::steady_clock::time_point received) {
+bool SimulatedSlave::receive(RequestInput& input, int timeout_ms, bool busy) {
+  pollfd poll_fd{.fd = master_fd_, .events = POLLIN, .revents = 0};
+  if (poll(&poll_fd, 1, timeout_ms) <= 0 ||
+      (static_cast<unsigned>(poll_fd.revents) & static_cast<unsigned>(POLLIN)) == 0U) {
+    return false;
+  }
+  // Read at most one frame so that the next first byte is observed while
+  // this frame's reply is pending, even when both were buffered together.
+  const auto remaining = std::span(input.partial).subspan(input.size);
+  const ssize_t length = ::read(master_fd_, remaining.data(), remaining.size());
+  if (length <= 0) {
+    return false;
+  }
+  if (busy && input.size == 0) {
+    ++requests_while_busy_;
+  }
+  input.size += static_cast<std::size_t>(length);
+  if (input.size == input.partial.size()) {
+    input.complete.push_back(
+        {.frame = input.partial, .received = std::chrono::steady_clock::now()});
+    input.size = 0;
+  }
+  return true;
+}
+
+void SimulatedSlave::wait_to_reply(std::chrono::steady_clock::time_point due,
+                                   const std::function<bool()>& release, RequestInput& input) {
+  using namespace std::chrono;
+  while (!stop_) {
+    const auto remaining = ceil<milliseconds>(due - steady_clock::now());
+    if (remaining <= milliseconds::zero() && (!release || release())) {
+      // Account for bytes already waiting before writing the reply.
+      while (!stop_ && receive(input, 0, true)) {
+      }
+      return;
+    }
+    const auto wait = std::clamp(remaining, milliseconds{1}, milliseconds{kPollIntervalMs});
+    receive(input, static_cast<int>(wait.count()), true);
+  }
+}
+
+void SimulatedSlave::handle(const ReceivedRequest& request, RequestInput& input) {
   std::vector<std::uint8_t> reply;
   std::function<bool()> release;
-  std::optional<std::chrono::milliseconds> late;
+  std::chrono::milliseconds delay{0};
   std::size_t index = 0;
   {
     const std::scoped_lock lock(mutex_);
     index = frames_.size();
-    frames_.emplace_back(request.begin(), request.end());
-    times_.push_back({.request_received = received, .reply_sent = std::nullopt});
-    reply = reply_to(request);
+    frames_.emplace_back(request.frame.begin(), request.frame.end());
+    times_.push_back({.request_received = request.received, .reply_sent = std::nullopt});
+    reply = reply_to(request.frame);
     release = release_;
+    delay = reply_delay_;
     if (!reply.empty() && take(late_)) {
-      late = late_.value;
+      delay = std::max(delay, late_.value);
     }
   }
   if (reply.empty()) {
     return;
   }
-  if (late) {
-    std::this_thread::sleep_until(received + *late);
-  }
-  while (release && !release() && !stop_) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  wait_to_reply(request.received + delay, release, input);
+  if (stop_) {
+    return;
   }
   write_all(reply);
   const auto sent = std::chrono::steady_clock::now();

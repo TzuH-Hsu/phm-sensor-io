@@ -1,0 +1,18 @@
+{
+  "bus": "modbus_rtu",
+  "ports": [
+    { "name": "line-a", "device": "/dev/ttyTEST0", "response_timeout_ms": 50, "retries": 1 },
+    { "name": "line-b", "device": "/dev/ttyTEST1", "response_timeout_ms": 50, "retries": 1 },
+    { "name": "line-c", "device": "/dev/ttyTEST2", "response_timeout_ms": 50, "retries": 1 }
+  ],
+  "points": [
+    { "name": "a-1", "port": "line-a", "slave_address": 10, "function": "read_input_registers",
+      "values": [{ "name": "v", "register": 16, "type": "uint16", "scale": 0.5 }] },
+    { "name": "b-1", "port": "line-b", "slave_address": 11, "function": "read_input_registers",
+      "values": [{ "name": "v", "register": 16, "type": "uint16" }] },
+    { "name": "a-2", "port": "line-a", "slave_address": 10, "function": "read_input_registers",
+      "values": [{ "name": "v", "register": 32, "type": "uint16" }] },
+    { "name": "c-1", "port": "line-c", "slave_address": 12, "function": "read_input_registers",
+      "values": [{ "name": "v", "register": 16, "type": "uint16" }] }
+  ]
+}
