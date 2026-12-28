@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <iterator>
 #include <string_view>
 #include <vector>
 
@@ -217,6 +218,24 @@ TEST_F(SimulatedSlaveTest, HoldsRepliesUntilReleased) {
   EXPECT_TRUE(master.receive(std::chrono::milliseconds{100}).empty());
   released = true;
   EXPECT_EQ(master.receive(), frame("reply_input_16_2"));
+}
+
+TEST_F(SimulatedSlaveTest, CountsTheFirstByteOfARequestWhileAReplyIsHeld) {
+  const Master master(slave_);
+  const auto request = frame("request_input_16_2");
+  const auto reply = frame("reply_input_16_2");
+  slave_.hold_replies_until([slave = &slave_] { return slave->requests_while_busy() != 0; });
+
+  master.send(request);
+  master.send({request.front()});
+  EXPECT_EQ(master.receive(), reply);
+  EXPECT_EQ(slave_.requests_received(), 1U);
+  EXPECT_EQ(slave_.requests_while_busy(), 1U);
+
+  master.send(std::vector<std::uint8_t>(std::next(request.begin()), request.end()));
+  EXPECT_EQ(master.receive(), reply);
+  EXPECT_EQ(slave_.requests_received(), 2U);
+  EXPECT_EQ(slave_.requests_while_busy(), 1U);
 }
 
 TEST_F(SimulatedSlaveTest, RepliesLate) {

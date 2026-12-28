@@ -17,7 +17,8 @@ namespace phm::sensor_io::testing {
 // The contents of tests/fixtures/<relative>.
 [[nodiscard]] std::string read_fixture(std::string_view relative);
 
-// The frame called `name` in tests/fixtures/modbus_rtu/frames.json, as bytes.
-[[nodiscard]] std::vector<std::uint8_t> frame(std::string_view name);
+// The frame called `name` in the given fixture, as bytes.
+[[nodiscard]] std::vector<std::uint8_t> frame(std::string_view name,
+                                              std::string_view relative = "modbus_rtu/frames.json");
 
 }  // namespace phm::sensor_io::testing
