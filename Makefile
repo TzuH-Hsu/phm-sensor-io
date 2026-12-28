@@ -59,6 +59,9 @@ lint: lint-docs lint-actions lint-secrets lint-cpp lint-licenses check ## L0 - a
 # releases installed uses the one named first.
 CLANG_FORMAT ?= $(firstword $(shell command -v clang-format-22 clang-format 2>/dev/null))
 CLANG_TIDY ?= $(firstword $(shell command -v clang-tidy-22 clang-tidy 2>/dev/null))
+# clang-tidy checks its files one after another, so lint-cpp starts one process
+# per file and runs TIDY_JOBS of them at a time.
+TIDY_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 CXX_SOURCES = git ls-files -z -- '*.cpp' '*.hpp'
 CXX_TRANSLATION_UNITS = git ls-files -z -- '*.cpp'
 LLVM_HINT = install: brew install llvm, then put "$$(brew --prefix llvm)/bin" on PATH
@@ -173,7 +176,7 @@ lint-cpp: configure ## Check C++ formatting (clang-format) and static analysis (
 	@test -n "$(CLANG_FORMAT)" || { echo '$(LLVM_HINT)'; exit 1; }
 	@test -n "$(CLANG_TIDY)" || { echo '$(LLVM_HINT)'; exit 1; }
 	$(CXX_SOURCES) | xargs -0 -r $(CLANG_FORMAT) --dry-run --Werror
-	$(CXX_TRANSLATION_UNITS) | xargs -0 -r $(CLANG_TIDY) -p build/dev --quiet
+	set -o pipefail; $(CXX_TRANSLATION_UNITS) | xargs -0 -r -n 1 -P $(TIDY_JOBS) $(CLANG_TIDY) -p build/dev --quiet
 
 verify: lint test ## L0+L1 - canonical local pre-PR gate
 
