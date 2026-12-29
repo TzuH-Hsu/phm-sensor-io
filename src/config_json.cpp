@@ -300,9 +300,54 @@ Error read_array(const Json& object, const std::string& at, std::string_view key
   return std::nullopt;
 }
 
+Error read_function(const Json& node, const std::string& at, ReadFunction& function) {
+  return read_choice<ReadFunction>(
+      node, at, "function",
+      {
+          {"read_holding_registers", ReadFunction::read_holding_registers},
+          {"read_input_registers", ReadFunction::read_input_registers},
+      },
+      detail::kFunctionRule, function);
+}
+
+Error read_identification(const Json& node, const std::string& at, IdentificationConfig& output) {
+  if (Error error = check_object(node, at, {"function", "register", "count", "format"},
+                                 {"register", "format"})) {
+    return error;
+  }
+  if (find_member(node, "function") != nullptr) {
+    if (Error error = read_function(
+            node, at, output.function.emplace(ReadFunction::read_holding_registers))) {
+      return error;
+    }
+  }
+  if (Error error =
+          read_integer(node, at, "register",
+                       detail::integer_range_rule(detail::kRegisterMin, detail::kRegisterMax),
+                       output.register_address)) {
+    return error;
+  }
+  if (Error error = read_choice<IdentificationFormat>(
+          node, at, "format",
+          {
+              {"decimal", IdentificationFormat::decimal},
+              {"hex", IdentificationFormat::hex},
+              {"dotted_bytes", IdentificationFormat::dotted_bytes},
+              {"ascii", IdentificationFormat::ascii},
+          },
+          detail::kIdentificationFormatRule, output.format)) {
+    return error;
+  }
+  const auto count_rule = output.format == IdentificationFormat::decimal
+                              ? detail::kIdentificationDecimalCountRule
+                              : detail::kIdentificationCountRule;
+  return read_integer(node, at, "count", count_rule, output.count);
+}
+
 Error read_point(const Json& node, const std::string& at, PointConfig& point) {
-  if (Error error = check_object(node, at, {"name", "port", "slave_address", "function", "values"},
-                                 {"name", "port", "slave_address", "function", "values"})) {
+  if (Error error = check_object(
+          node, at, {"name", "port", "slave_address", "function", "values", "identification"},
+          {"name", "port", "slave_address", "function", "values"})) {
     return error;
   }
   if (Error error = read_string(node, at, "name", point.name)) {
@@ -315,16 +360,17 @@ Error read_point(const Json& node, const std::string& at, PointConfig& point) {
           read_integer(node, at, "slave_address", detail::kSlaveAddressRule, point.slave_address)) {
     return error;
   }
-  if (Error error = read_choice<ReadFunction>(
-          node, at, "function",
-          {
-              {"read_holding_registers", ReadFunction::read_holding_registers},
-              {"read_input_registers", ReadFunction::read_input_registers},
-          },
-          detail::kFunctionRule, point.function)) {
+  if (Error error = read_function(node, at, point.function)) {
     return error;
   }
-  return read_array(node, at, "values", point.values, read_value);
+  if (Error error = read_array(node, at, "values", point.values, read_value)) {
+    return error;
+  }
+  if (const Json* identification = find_member(node, "identification")) {
+    return read_identification(*identification, member_at(at, "identification"),
+                               point.identification.emplace());
+  }
+  return std::nullopt;
 }
 
 // A "word_order" key on a 16-bit value. `config` is the BusConfig read from

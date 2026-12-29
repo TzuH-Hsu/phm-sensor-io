@@ -53,6 +53,11 @@ inline constexpr std::string_view kStopBitsRule = "must be 1 or 2";
 inline constexpr std::string_view kParityRule = R"(must be "none", "even" or "odd")";
 inline constexpr std::string_view kFunctionRule =
     R"(must be "read_holding_registers" or "read_input_registers")";
+inline constexpr std::uint8_t kMaxDecimalIdentificationCount = 2;
+inline constexpr std::string_view kIdentificationCountRule = "must be an integer from 1 to 125";
+inline constexpr std::string_view kIdentificationDecimalCountRule = "1-2 for format decimal";
+inline constexpr std::string_view kIdentificationFormatRule =
+    R"(must be "decimal", "hex", "dotted_bytes" or "ascii")";
 inline constexpr std::string_view kTypeRule =
     R"(must be "int16", "uint16", "int32", "uint32" or "float32")";
 inline constexpr std::string_view kWordOrderRule = R"(must be "high_first" or "low_first")";

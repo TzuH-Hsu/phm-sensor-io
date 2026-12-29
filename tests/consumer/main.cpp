@@ -4,8 +4,8 @@
 // It compiles only when phm_sensor_io::phm_sensor_io passes on the installed
 // include directory and the C++20 requirement; the consumer project sets no
 // language standard of its own. It links only when the installed package
-// brings libmodbus along, and it runs the library once: a point on a device
-// that does not exist reads as io_error, without any hardware.
+// brings libmodbus along. A read and probe of a point on a missing device
+// report io_error without requiring hardware.
 #include <cstdlib>
 #include <iostream>
 #include <utility>
@@ -41,6 +41,13 @@ int main() {
   const auto reading = bus->read("point-1");
   if (!reading || reading->fault != sio::Fault::io_error) {
     std::cerr << "consumer: expected io_error from a device that does not exist\n";
+    return EXIT_FAILURE;
+  }
+  const auto probe = bus->probe("point-1");
+  if (!probe || probe->responding || probe->fault != sio::Fault::io_error ||
+      probe->identification_status != sio::IdentificationStatus::not_configured ||
+      probe->identification) {
+    std::cerr << "consumer: expected a failed probe of a device that does not exist\n";
     return EXIT_FAILURE;
   }
   std::cout << "consumer: point-1 " << sio::to_string(reading->quality) << " ("
