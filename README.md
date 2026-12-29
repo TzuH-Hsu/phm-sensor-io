@@ -34,7 +34,7 @@ Three ideas carry the whole library:
 | Bus transport and framing | Storage, uplink, inference |
 | Point/register mapping from configuration | Anything specific to one deployment or site |
 | Polling schedule, retry, timeout | Alerting and notification |
-| Value decoding, scaling, unit handling | Device provisioning |
+| Value decoding, scaling, unit handling | Device provisioning: the library [writes the address register](#writing-a-device-address) but runs no provisioning workflow |
 | Quality signalling | |
 
 ## Usage
@@ -152,8 +152,34 @@ An unresolved path affects only that port.
 - **Errors.** Bus failures are only `quality` and `fault` in the `PointReading`. A point name that is not configured is `ReadError::unknown_point` and sends nothing. Configuration errors are `ConfigError`. The library throws nothing but `std::bad_alloc`.
 - **Line state.** Before every request frame, the first attempt of a `read()` as well as each retry, the line must have been silent for the RTU inter-frame silence since the last frame sent or received on the port (3.5 characters of 11 bits at the port's baud rate, about 4.0 ms at 9600 baud and 2.0 ms at 19200, or 1.75 ms above 19200 baud), and the port's receive buffer is discarded. Bytes that keep arriving are discarded until the line is quiet, for at most the response timeout. A reply that arrives before the next request is never taken as that request's reply; one that arrives after it cannot be told apart from that request's own reply. Discarded bytes are not reported and do not count as attempts.
 - **Retries.** `no_reply`, `crc_mismatch` and `malformed_reply` are retried; `exception_response` and `io_error` are not. One `read()` sends at most `1 + retries` request frames and reports the last attempt, so it takes at most about `(1 + retries) × response_timeout` plus the frame times and silences. libmodbus's own error recovery is off.
-- **Ports.** A port resolves its link at each open, beginning with its first `read()`. It keeps that node until an `io_error` closes the port. Each later read resolves again until it can reopen. While the link is unresolved or its node is already open under another port of the same bus, the read reports `timeout` with `io_error` and zero attempts.
+- **Ports.** A port resolves its link at each open, beginning with its first `read()` or `write_address()`. It keeps that node until an `io_error` closes the port. Each later call resolves again until it can reopen. While the link is unresolved or its node is already open under another port of the same bus, `read()` reports `timeout` with `io_error` and zero attempts, and `write_address()` reports `write_failed` with `io_error`; neither sends anything.
 - **Threads.** `read()` may be called from several threads at once. The library holds one lock per port, so reads on one port run one after another and a serial line never has more than one request outstanding; reads on different ports run in parallel. `create`, move and destruction must not overlap with other calls on the same object.
+
+### Writing a device address
+
+Many Modbus RTU devices keep their slave address in a writable holding register. `write_address()` writes a new address there and reads the register back at the new address:
+
+```cpp
+sio::AddressChange change;  // every field comes from the caller's configuration
+change.port = "line-a";
+change.current_address = 10;
+change.address_register = 256;  // zero-based, as sent on the wire
+change.new_address = 20;
+auto outcome = bus->write_address(change);  // Result<AddressWriteOutcome, AddressChangeError>
+```
+
+| `result` | When | `fault` |
+| --- | --- | --- |
+| `confirmed` | The read-back at the new address returned the new address | `none` |
+| `write_failed` | The write got an exception response, no reply, or no valid one | the write's fault, with `exception_code` for an exception response |
+| `read_back_mismatch` | The device answered at the new address with another value (`read_back`) or an exception response | `none`, or `exception_response` with `exception_code` |
+| `no_response_at_new_address` | The write succeeded but nothing valid answered at the new address, for example a device that applies the address only after a power cycle | the read-back's fault |
+
+- **Requests.** Write Single Register (0x06) at the current address is sent once, whatever the port's `retries`: a write whose reply was lost may already have changed the address, so after `write_failed` the device may answer at either address. An exception response usually means the write was refused, but some codes, such as 0x05 (acknowledge), say it is still being carried out. Only a valid reply is followed by Read Holding Registers (0x03) at the new address, with the port's `retries`. Both use its `response_timeout`. The adapter must not echo transmitted bytes back: the reply to 0x06 repeats the request, so an echo cannot be told apart from it.
+- **Errors.** A port name that is not configured, or an address outside 1–247 (0 is broadcast), is an `AddressChangeError` and sends nothing.
+- **Free address.** The caller makes sure that no other device on the line has the new address. Such a device would answer the read-back, and could make the change look confirmed.
+- **Threads.** The call may come from any thread and holds the port's lock from the write to the end of the read-back, so the same `SensorBus` sends no other request through that port in between. Only one port of a `SensorBus` can have a serial line open. Give each line one `SensorBus` as well: another one, or another program, does not take part in this lock.
+- **Afterwards.** The configuration of the `SensorBus` is not changed. The caller updates its own configuration and creates a new `SensorBus` to read the device at its new address. When to readdress a device, and how that fits a commissioning or maintenance procedure, is the caller's decision.
 
 ## Getting started
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "phm/sensor_io/sensor_bus.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "address_change.hpp"
 #include "decode.hpp"
 #include "modbus_rtu_port.hpp"
 #include "port_resolution.hpp"
@@ -108,7 +110,7 @@ struct SensorBus::Impl {
   BusConfig config;
   std::mutex open_lines_mutex;
   std::set<detail::LineIdentity> open_lines;
-  std::vector<std::unique_ptr<Port>> ports;
+  std::vector<std::unique_ptr<Port>> ports;  // in the order of config.ports
   std::map<std::string, PointEntry, std::less<>> points;
 };
 
@@ -206,6 +208,32 @@ Result<PointReading, ReadError> SensorBus::read(std::string_view point) {
     reading.values.push_back(std::move(value_reading));
   }
   return reading;
+}
+
+Result<AddressWriteOutcome, AddressChangeError> SensorBus::write_address(
+    const AddressChange& change) {
+  assert(impl_ != nullptr && "write_address() on a moved-from SensorBus");
+  const std::vector<PortConfig>& configs = impl_->config.ports;
+  const auto found = std::ranges::find(configs, change.port, &PortConfig::name);
+  if (found == configs.end()) {
+    return Unexpected<AddressChangeError>{AddressChangeError::unknown_port};
+  }
+  if (const std::optional<AddressChangeError> error = detail::check_addresses(change)) {
+    return Unexpected<AddressChangeError>{*error};
+  }
+  Impl::Port& port = *impl_->ports.at(static_cast<std::size_t>(found - configs.begin()));
+  const std::scoped_lock lock(port.mutex);  // for the write and the read-back
+  if (!port.node && !impl_->open_port(port)) {
+    return AddressWriteOutcome{.result = AddressWriteResult::write_failed,
+                               .fault = Fault::io_error,
+                               .exception_code = {},
+                               .read_back = {}};
+  }
+  const AddressWriteOutcome outcome = detail::write_address(port.line, change);
+  if (outcome.fault == Fault::io_error) {  // of the write or of the read-back
+    impl_->close_port(port);
+  }
+  return outcome;
 }
 
 const BusConfig& SensorBus::config() const noexcept {

@@ -23,9 +23,12 @@ namespace {
 
 constexpr std::uint8_t kReadHoldingRegisters = 0x03;
 constexpr std::uint8_t kReadInputRegisters = 0x04;
+constexpr std::uint8_t kWriteSingleRegister = 0x06;
 constexpr std::uint8_t kExceptionBit = 0x80;
 constexpr std::uint8_t kIllegalFunction = 0x01;
 constexpr std::uint8_t kIllegalDataAddress = 0x02;
+constexpr std::uint8_t kIllegalDataValue = 0x03;
+constexpr std::uint16_t kMaxSlaveAddress = 247;
 constexpr std::size_t kRequestLength = 8;
 constexpr std::uint16_t kMaxReadCount = 125;
 constexpr int kPollIntervalMs = 5;
@@ -84,7 +87,7 @@ std::uint16_t crc16_modbus(std::span<const std::uint8_t> bytes) noexcept {
 }
 
 SimulatedSlave::SimulatedSlave(std::uint8_t slave_address)
-    : address_(slave_address), master_fd_(posix_openpt(O_RDWR | O_NOCTTY)) {
+    : master_fd_(posix_openpt(O_RDWR | O_NOCTTY)), address_(slave_address) {
   if (master_fd_ == -1) {
     fail("posix_openpt");
   }
@@ -140,6 +143,27 @@ void SimulatedSlave::set_holding_registers(std::uint16_t first, std::vector<std:
   for (const std::uint16_t word : words) {
     holding_[address++] = word;
   }
+}
+
+void SimulatedSlave::set_address_register(std::uint16_t address_register, AddressApply apply) {
+  const std::scoped_lock lock(mutex_);
+  address_register_ = {
+      .address = address_register, .apply = apply, .written = address_, .reported = {}};
+}
+
+void SimulatedSlave::power_cycle() {
+  const std::scoped_lock lock(mutex_);
+  if (address_register_) {
+    address_ = address_register_->written;
+  }
+}
+
+void SimulatedSlave::report_address_register_as(std::uint16_t value) {
+  const std::scoped_lock lock(mutex_);
+  if (!address_register_) {
+    throw std::logic_error("report_address_register_as() before set_address_register()");
+  }
+  address_register_->reported = value;
 }
 
 void SimulatedSlave::stay_silent(std::size_t count) {
@@ -261,10 +285,16 @@ std::vector<std::uint8_t> SimulatedSlave::reply_to(const Request& request) {
       slave != address_ || take(silent_)) {
     return {};
   }
-  std::vector<std::uint8_t> reply =
-      take(exception_)
-          ? exception_reply(address_, function, exception_.value)
-          : read_reply(function, word_of(first_high, first_low), word_of(count_high, count_low));
+  const std::uint16_t first = word_of(first_high, first_low);
+  const std::uint16_t count_or_value = word_of(count_high, count_low);
+  std::vector<std::uint8_t> reply;
+  if (take(exception_)) {
+    reply = exception_reply(address_, function, exception_.value);
+  } else if (function == kWriteSingleRegister) {
+    reply = write_reply(first, count_or_value);
+  } else {
+    reply = read_reply(function, first, count_or_value);
+  }
   if (take(address_override_)) {
     reply.at(0) = address_override_.value;
   }
@@ -297,12 +327,45 @@ std::vector<std::uint8_t> SimulatedSlave::read_reply(std::uint8_t function, std:
   }
   std::vector<std::uint8_t> reply{address_, function, static_cast<std::uint8_t>(count * 2)};
   for (std::uint32_t address = first; address < std::uint32_t{first} + count; ++address) {
+    if (function == kReadHoldingRegisters && address_register_ &&
+        address == address_register_->address) {
+      const std::uint16_t word = address_register_->reported.value_or(address_register_->written);
+      reply.push_back(static_cast<std::uint8_t>(word >> 8U));
+      reply.push_back(static_cast<std::uint8_t>(word & 0xFFU));
+      continue;
+    }
     const auto found = registers->find(static_cast<std::uint16_t>(address));
     if (found == registers->end()) {
       return exception_reply(address_, function, kIllegalDataAddress);
     }
     reply.push_back(static_cast<std::uint8_t>(found->second >> 8U));
     reply.push_back(static_cast<std::uint8_t>(found->second & 0xFFU));
+  }
+  return reply;
+}
+
+std::vector<std::uint8_t> SimulatedSlave::write_reply(std::uint16_t address, std::uint16_t value) {
+  const auto refused = [this](std::uint8_t code) {
+    return exception_reply(address_, kWriteSingleRegister, code);
+  };
+  if (!address_register_) {
+    return refused(kIllegalFunction);
+  }
+  if (address != address_register_->address) {
+    return refused(kIllegalDataAddress);
+  }
+  if (value == 0 || value > kMaxSlaveAddress) {
+    return refused(kIllegalDataValue);
+  }
+  std::vector<std::uint8_t> reply{address_,
+                                  kWriteSingleRegister,
+                                  static_cast<std::uint8_t>(address >> 8U),
+                                  static_cast<std::uint8_t>(address & 0xFFU),
+                                  static_cast<std::uint8_t>(value >> 8U),
+                                  static_cast<std::uint8_t>(value & 0xFFU)};
+  address_register_->written = static_cast<std::uint8_t>(value);
+  if (address_register_->apply == AddressApply::immediately) {
+    address_ = address_register_->written;
   }
   return reply;
 }

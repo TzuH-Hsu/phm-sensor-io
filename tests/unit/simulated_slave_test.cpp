@@ -94,6 +94,11 @@ std::uint16_t sent_crc(const std::vector<std::uint8_t>& bytes) {
   return static_cast<std::uint16_t>(low | (high << 8U));
 }
 
+// The frame called `name` in tests/fixtures/address_change/frames.json.
+std::vector<std::uint8_t> address_frame(std::string_view name) {
+  return frame(name, "address_change/frames.json");
+}
+
 // The CRC of everything in `bytes` before its last two bytes.
 std::uint16_t computed_crc(const std::vector<std::uint8_t>& bytes) {
   return testing_support::crc16_modbus(std::span(bytes).first(bytes.size() - 2));
@@ -122,6 +127,11 @@ TEST(Crc16Modbus, FixtureFramesCarryTheirCrc) {
            "request_input_0_125",
        }) {
     const std::vector<std::uint8_t> bytes = frame(name);
+    EXPECT_EQ(sent_crc(bytes), computed_crc(bytes)) << name;
+  }
+  for (const std::string_view name :
+       {"write_10_to_20", "read_back_at_20", "reply_20", "reply_21", "write_exception_02"}) {
+    const std::vector<std::uint8_t> bytes = address_frame(name);
     EXPECT_EQ(sent_crc(bytes), computed_crc(bytes)) << name;
   }
   const std::vector<std::uint8_t> bad = frame("reply_bad_crc");
@@ -207,6 +217,52 @@ TEST_F(SimulatedSlaveTest, UnsetRegisterIsAnIllegalDataAddress) {
   ASSERT_EQ(reply.size(), 5U);
   EXPECT_EQ(reply.at(1), 0x84);
   EXPECT_EQ(reply.at(2), 0x02);
+}
+
+TEST_F(SimulatedSlaveTest, AddressRegisterChangesTheAddressAtOnce) {
+  const Master master(slave_);
+  slave_.set_address_register(256, SimulatedSlave::AddressApply::immediately);
+  master.send(address_frame("write_10_to_20"));
+  EXPECT_EQ(master.receive(), address_frame("write_10_to_20"));  // repeated by the old address
+  master.send(address_frame("read_back_at_20"));
+  EXPECT_EQ(master.receive(), address_frame("reply_20"));
+  slave_.report_address_register_as(21);
+  master.send(address_frame("read_back_at_20"));
+  EXPECT_EQ(master.receive(), address_frame("reply_21"));
+  master.send(frame("request_input_16_2"));  // slave 10
+  EXPECT_TRUE(master.receive().empty());
+}
+
+TEST_F(SimulatedSlaveTest, AddressRegisterCanWaitForAPowerCycle) {
+  const Master master(slave_);
+  slave_.set_address_register(256, SimulatedSlave::AddressApply::after_power_cycle);
+  master.send(address_frame("write_10_to_20"));
+  EXPECT_EQ(master.receive(), address_frame("write_10_to_20"));
+  master.send(address_frame("read_back_at_20"));
+  EXPECT_TRUE(master.receive().empty());
+  slave_.power_cycle();
+  master.send(address_frame("read_back_at_20"));
+  EXPECT_EQ(master.receive(), address_frame("reply_20"));
+}
+
+TEST_F(SimulatedSlaveTest, RefusedWritesGetAnException) {
+  const Master master(slave_);
+  const std::vector<std::uint8_t> write = address_frame("write_10_to_20");
+  master.send(write);  // no address register
+  EXPECT_EQ(master.receive().at(2), 0x01);
+  slave_.set_address_register(255, SimulatedSlave::AddressApply::immediately);
+  master.send(write);  // another register
+  EXPECT_EQ(master.receive(), address_frame("write_exception_02"));
+  slave_.set_address_register(256, SimulatedSlave::AddressApply::immediately);
+  for (const std::uint8_t address : {std::uint8_t{0}, std::uint8_t{248}}) {
+    std::vector<std::uint8_t> request(write.begin(), write.end() - 2);
+    request.back() = address;
+    const std::uint16_t crc = testing_support::crc16_modbus(request);
+    request.push_back(static_cast<std::uint8_t>(crc & 0xFFU));
+    request.push_back(static_cast<std::uint8_t>(crc >> 8U));
+    master.send(request);
+    EXPECT_EQ(master.receive().at(2), 0x03) << int{address};
+  }
 }
 
 TEST_F(SimulatedSlaveTest, HoldsRepliesUntilReleased) {

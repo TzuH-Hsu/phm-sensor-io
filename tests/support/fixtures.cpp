@@ -23,8 +23,8 @@ std::string read_fixture(std::string_view relative) {
   return text.str();
 }
 
-std::vector<std::uint8_t> frame(std::string_view name) {
-  const auto frames = nlohmann::json::parse(read_fixture("modbus_rtu/frames.json"));
+std::vector<std::uint8_t> frame(std::string_view name, std::string_view relative) {
+  const auto frames = nlohmann::json::parse(read_fixture(relative));
   const auto hex = frames.at(std::string(name)).get<std::string>();
   std::vector<std::uint8_t> bytes;
   std::istringstream in(hex);
